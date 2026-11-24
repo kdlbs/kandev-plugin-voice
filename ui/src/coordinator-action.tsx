@@ -1,0 +1,248 @@
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { PluginActionProps } from "@kdlbs/plugin-sdk";
+import { CoordinatorVoiceConnection, type CoordinatorVoiceState } from "./coordinator-connection";
+import { host, maybeHost, type NativeVoiceActions } from "./host";
+import type { RealtimeModel, RealtimeVoice } from "./settings";
+import { IconMicrophone, IconMicrophoneOff, IconPlayerStopFilled, IconWaveform } from "./icons";
+import { t, type StringKey } from "./strings";
+import { activeVoiceSession, claimVoiceSession, releaseVoiceSession, subscribeVoiceSession } from "./voice-session";
+
+const STATUS: Record<Exclude<CoordinatorVoiceState, "idle">, StringKey> = {
+  "checking-access": "chatVoiceCheckingAccess",
+  requesting: "coordinatorVoiceRequesting",
+  preparing: "coordinatorVoicePreparing",
+  signaling: "coordinatorVoiceSignaling",
+  connecting: "coordinatorVoiceConnecting",
+  initializing: "coordinatorVoiceInitializing",
+  listening: "coordinatorVoiceListening",
+  processing: "coordinatorVoiceProcessing",
+  waiting: "coordinatorVoiceWaiting",
+  "preparing-reply": "coordinatorVoicePreparingReply",
+  speaking: "coordinatorVoiceSpeaking",
+  "playback-blocked": "coordinatorVoicePlayRequired",
+};
+
+const MUTED_STATUS: Partial<Record<CoordinatorVoiceState, StringKey>> = {
+  listening: "coordinatorVoiceMuted",
+  waiting: "coordinatorVoiceWaitingMuted",
+  speaking: "coordinatorVoiceSpeakingMuted",
+};
+
+export function CoordinatorVoiceAction({
+  coordinator,
+  disabled,
+  touch,
+  voice,
+  model,
+}: {
+  coordinator: NativeVoiceActions;
+  disabled: boolean;
+  touch: boolean;
+  voice: RealtimeVoice;
+  model?: RealtimeModel;
+}) {
+  const [state, setState] = useState<CoordinatorVoiceState>("idle");
+  const [caption, setCaption] = useState("");
+  const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
+  const audio = useRef<HTMLAudioElement>(null);
+  const active = useRef<CoordinatorVoiceConnection | null>(null);
+  const globalSession = useSyncExternalStore(subscribeVoiceSession, activeVoiceSession);
+  const stop = useCallback(() => active.current?.stop(), []);
+  const running = state !== "idle";
+  const status = running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
+  const connection = active.current;
+  const toggleMute = useCallback(() => {
+    if (!connection || connection !== active.current) return;
+    const next = !mutedRef.current;
+    connection.setMuted(next);
+    mutedRef.current = next;
+    setMuted(next);
+  }, [connection]);
+  const supported = window.isSecureContext &&
+    typeof window.RTCPeerConnection === "function" &&
+    typeof navigator.mediaDevices?.getUserMedia === "function";
+
+  useLayoutEffect(() => {
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") stop();
+    };
+    const visibilityChange = () => {
+      if (document.hidden) stop();
+    };
+    document.addEventListener("keydown", keyDown, true);
+    document.addEventListener("visibilitychange", visibilityChange);
+    window.addEventListener("pagehide", stop);
+    return () => {
+      document.removeEventListener("keydown", keyDown, true);
+      document.removeEventListener("visibilitychange", visibilityChange);
+      window.removeEventListener("pagehide", stop);
+      stop();
+    };
+  }, [stop]);
+
+  const toggle = () => {
+    if (active.current) {
+      stop();
+      return;
+    }
+    if (!supported || disabled || !audio.current || activeVoiceSession()) return;
+    const connection = new CoordinatorVoiceConnection(audio.current, {
+      checkAvailable: coordinator.checkAvailable?.bind(coordinator),
+      ask: (question, signal) => coordinator.ask(question, signal),
+      getActivity: coordinator.getActivity?.bind(coordinator),
+      interrupt: coordinator.interrupt?.bind(coordinator),
+      onState: (next) => {
+        if (next === "idle") {
+          active.current = null;
+          releaseVoiceSession(connection);
+          mutedRef.current = false;
+          setMuted(false);
+        }
+        setState(next);
+      },
+      onError: (message) => maybeHost()?.toast.error(message),
+      onCaption: setCaption,
+    }, voice, model);
+    if (!claimVoiceSession(connection)) return;
+    active.current = connection;
+    void connection.start();
+  };
+
+  const { Action, Button, Popover, PopoverAnchor, PopoverContent } = host().ui as {
+    Action?: React.ComponentType<PluginActionProps>;
+    Button: React.ComponentType<Record<string, unknown>>;
+    Popover?: React.ComponentType<Record<string, unknown>>;
+    PopoverAnchor?: React.ComponentType<Record<string, unknown>>;
+    PopoverContent?: React.ComponentType<Record<string, unknown>>;
+  };
+  const label = t(running ? "chatVoiceStop" : "chatVoiceStart");
+  const otherSessionActive = globalSession !== null && globalSession !== active.current;
+  const tooltip = !supported ? t("coordinatorVoiceBrowser")
+    : otherSessionActive ? t("chatVoiceAlreadyActive")
+    : running ? `${status}. ${label}.` : label;
+  const testId = "voice-plugin-chat-voice";
+  const icon = running
+    ? <IconPlayerStopFilled className="kv-icon kv-icon--stop" />
+    : <IconWaveform className="kv-icon" />;
+  const cannotStart = !running && (!supported || disabled || otherSessionActive);
+  const busy = running && state !== "listening" && state !== "speaking" && state !== "playback-blocked";
+  const muteLabel = t(muted ? "coordinatorVoiceUnmute" : "coordinatorVoiceMute");
+  const MuteIcon = muted ? IconMicrophoneOff : IconMicrophone;
+
+  const launcher = (
+    <div className="kv-action kv-coordinator-action">
+      {typeof Action === "function" ? (
+        <Action
+          key="control"
+          label={label}
+          tooltip={tooltip}
+          icon={icon}
+          tone={state === "listening" ? "danger" : "neutral"}
+          pressed={running}
+          busy={busy}
+          disabled={cannotStart}
+          data-testid={testId}
+          data-state={state}
+          onClick={toggle}
+        />
+      ) : (
+        <Button
+          key="control"
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={touch ? "kv-btn kv-btn--touch" : "kv-btn"}
+          title={tooltip}
+          aria-label={label}
+          aria-pressed={running}
+          aria-busy={busy}
+          disabled={cannotStart}
+          data-testid={testId}
+          data-state={state}
+          onClick={toggle}
+        >
+          {icon}
+        </Button>
+      )}
+      <audio
+        key="audio"
+        className="kv-conversation-audio"
+        aria-label={t("coordinatorVoiceAudio")}
+        ref={audio}
+      />
+    </div>
+  );
+
+  const play = () => {
+    void audio.current?.play().catch(() => {
+      maybeHost()?.toast.error(t("coordinatorVoicePlayRequired"));
+    });
+  };
+  const panel = running && (
+    <section className="kv-voice-panel" role="region" aria-label={t("chatVoicePanel")} data-testid="voice-plugin-panel">
+      <header key="status" className="kv-voice-panel-status">
+        <span key="icon" aria-hidden="true" className="kv-voice-panel-icon" data-state={state} data-muted={muted}>
+          <IconWaveform className="kv-icon" />
+        </span>
+        <p key="label" role="status">{status}</p>
+      </header>
+      {state === "playback-blocked" && (
+        <Button key="play" type="button" size="sm" variant="outline" onClick={play}>
+          {t("chatVoicePlay")}
+        </Button>
+      )}
+      {caption && (state === "speaking" || state === "playback-blocked") && (
+        <p key="caption" className="kv-voice-panel-caption" dir="auto">{caption}</p>
+      )}
+      <div key="controls" className="kv-voice-panel-controls">
+        <Button
+          key="mute"
+          type="button"
+          size="sm"
+          variant="outline"
+          title={muteLabel}
+          aria-label={t("coordinatorVoiceMute")}
+          aria-pressed={muted}
+          data-testid="voice-plugin-mute"
+          onClick={toggleMute}
+        >
+          <MuteIcon key="icon" className="kv-icon" />
+          <span key="label">{muteLabel}</span>
+        </Button>
+        <Button key="end" type="button" size="sm" variant="outline" onClick={stop}>
+          <IconPlayerStopFilled key="icon" className="kv-icon kv-icon--stop" />
+          <span key="label">{t("chatVoiceStop")}</span>
+        </Button>
+      </div>
+    </section>
+  );
+
+  if (Popover && PopoverAnchor && PopoverContent) {
+    const preventDefault = (event: Event) => event.preventDefault();
+    return (
+      <Popover open={running} modal={false}>
+        <PopoverAnchor key="anchor" asChild>{launcher}</PopoverAnchor>
+        <PopoverContent
+          key="panel"
+          aria-label={t("chatVoicePanel")}
+          className="kv-voice-popover"
+          side="top"
+          align="end"
+          sideOffset={8}
+          onOpenAutoFocus={preventDefault}
+          onCloseAutoFocus={preventDefault}
+          onInteractOutside={preventDefault}
+        >
+          {panel}
+        </PopoverContent>
+      </Popover>
+    );
+  }
+  return (
+    <div className="kv-voice-anchor">
+      <div key="control">{launcher}</div>
+      {panel && <div key="panel" className="kv-voice-panel-inline">{panel}</div>}
+    </div>
+  );
+}

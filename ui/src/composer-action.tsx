@@ -11,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import { IconLoader, IconMicrophone, IconPlayerStopFilled } from "./icons";
 import { host, type PluginComposerSlotProps } from "./host";
 import { registerAction } from "./active-action";
+import { ChatVoiceAction } from "./chat-voice-action";
 import type { PluginActionElement, PluginActionProps } from "@kdlbs/plugin-sdk";
 import { useDictation, useIsCoarsePointer, useVoiceSettings } from "./use-dictation";
 import { whisperModelConfig } from "./models";
@@ -251,7 +252,12 @@ export function VoiceComposerAction({ slotProps }: { slotProps?: unknown }) {
   // without the host capability, so fail closed instead of recording audio
   // that cannot be inserted or throwing when its transcript arrives.
   if (!settings.enabled || !hasComposerSlotContract(props)) return null;
-  return <EnabledVoiceComposerAction {...props} />;
+  return (
+    <div className="kv-action">
+      <EnabledVoiceComposerAction key="dictation" {...props} />
+      <ChatVoiceAction key={`voice:${props.surface}:${props.taskId}:${props.activeSessionId}`} composer={props} settings={settings} />
+    </div>
+  );
 }
 
 function hasComposerSlotContract(

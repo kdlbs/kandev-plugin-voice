@@ -1,3 +1,5 @@
+import type { PluginHostApi as SdkHostApi } from "@kdlbs/plugin-sdk";
+
 /**
  * The host handle, plus the slice of kandev's plugin contract this bundle
  * uses. These local adapter types describe the existing host integration and
@@ -18,6 +20,27 @@ export interface PluginComposerCapability {
   insertText(text: string): { status: "inserted" | "ignored" | "unavailable" };
   focus(): { status: "focused" | "unavailable" };
   submit(): Promise<PluginComposerSubmitResult>;
+}
+
+export type PluginCoordinatorReplyResult =
+  | { status: "completed"; sessionId: string; turnId: string; text: string }
+  | { status: "blocked" | "unavailable" | "no-reply" };
+
+export interface PluginConversationVoiceActivity {
+  state: "idle" | "working" | "waiting";
+  text?: string;
+  tools?: {
+    label: string;
+    status: "running" | "completed" | "failed";
+    output?: string;
+  }[];
+}
+
+export interface NativeVoiceActions {
+  checkAvailable?(signal: AbortSignal): Promise<boolean>;
+  ask(text: string, signal: AbortSignal): Promise<PluginCoordinatorReplyResult>;
+  getActivity?(signal: AbortSignal): PluginConversationVoiceActivity | undefined | Promise<PluginConversationVoiceActivity | undefined>;
+  interrupt?(): Promise<{ status: "cancelled" | "idle" | "unavailable" }>;
 }
 
 export interface PluginComposerSlotProps {
@@ -71,7 +94,12 @@ export interface PluginHostApi {
   React: Record<string, unknown> & { createElement: unknown; Fragment: unknown };
   jsx: unknown;
   store: { getState(): unknown; subscribe(listener: () => void): () => void };
-  api: { fetch(path: string, init?: RequestInit): Promise<Response>; baseUrl: string };
+  api: {
+    fetch(path: string, init?: RequestInit): Promise<Response>;
+    baseUrl: string;
+    invokeAction?: SdkHostApi["api"]["invokeAction"];
+  };
+  conversation?: SdkHostApi["conversation"];
   ui: Record<string, unknown>;
   readonly theme: "light" | "dark";
   onThemeChange(listener: (theme: "light" | "dark") => void): () => void;

@@ -1,0 +1,441 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CoordinatorVoiceConnection } from "./coordinator-connection";
+import { clearHost, type NativeVoiceActions } from "./host";
+import { installFakeHost } from "./test-host";
+
+class FakeChannel extends EventTarget {
+  readonly readyState = "open";
+  readonly close = vi.fn();
+  readonly send = vi.fn();
+
+  receive(event: object) {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+  }
+}
+
+class FakePeer extends EventTarget {
+  readonly client = new FakeChannel();
+  readonly replaceTrack = vi.fn(async (_track: MediaStreamTrack | null) => {});
+  readonly addTransceiver = vi.fn(() => ({ sender: { replaceTrack: this.replaceTrack } }));
+  readonly createDataChannel = vi.fn(() => this.client);
+  readonly createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\n" }));
+  readonly setLocalDescription = vi.fn(async () => {});
+  readonly setRemoteDescription = vi.fn(async () => {});
+  readonly close = vi.fn();
+  readonly localDescription = { type: "offer", sdp: "v=0\r\n" };
+  readonly iceGatheringState = "complete";
+  connectionState = "new";
+
+  addServerChannel(channel: FakeChannel) {
+    this.dispatchEvent(Object.assign(new Event("datachannel"), { channel }));
+  }
+
+  connect() {
+    this.connectionState = "connected";
+    this.dispatchEvent(new Event("connectionstatechange"));
+  }
+}
+
+const track = { enabled: true, stop: vi.fn() };
+const getUserMedia = vi.fn<() => Promise<unknown>>();
+const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+let peer: FakePeer;
+let fakeHost: ReturnType<typeof installFakeHost>;
+
+function makeConnection(
+  nativeActions: Pick<NativeVoiceActions, "checkAvailable" | "getActivity" | "interrupt"> = {},
+  model?: "gpt-realtime-2.1",
+) {
+  const callbacks = {
+    ...nativeActions,
+    ask: vi.fn(async (_question: string, _signal: AbortSignal) => ({
+      status: "completed" as const, text: "Review the release.", sessionId: "session", turnId: "turn",
+    })),
+    onError: vi.fn(),
+    onState: vi.fn(),
+    onCaption: vi.fn(),
+  };
+  const audio = document.createElement("audio");
+  const pause = vi.spyOn(audio, "pause").mockImplementation(() => {});
+  const play = vi.spyOn(audio, "play").mockResolvedValue(undefined);
+  const connection = new CoordinatorVoiceConnection(audio, callbacks, "coral", model);
+  return { connection, callbacks, pause, play, audio };
+}
+
+describe("OpenAI Realtime WebRTC connection", () => {
+  beforeEach(() => {
+    peer = new FakePeer();
+    fakeHost = installFakeHost();
+    fakeHost.fetchMock.mockResolvedValue(new Response("v=0\n"));
+    getUserMedia.mockResolvedValue(stream);
+    track.stop.mockClear();
+    track.enabled = true;
+    vi.stubGlobal("MediaStream", class FakeStream {
+      private tracks: MediaStreamTrack[] = [];
+      addTrack(track: MediaStreamTrack) { this.tracks.push(track); }
+      getTracks() { return this.tracks; }
+    });
+    vi.stubGlobal("RTCPeerConnection", function () { return peer; });
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  });
+
+  afterEach(() => {
+    clearHost();
+    vi.unstubAllGlobals();
+  });
+
+  it("does not prompt for the microphone or reach Realtime after denied access", async () => {
+    const checkAvailable = vi.fn(async () => false);
+    const { connection, callbacks } = makeConnection({ checkAvailable });
+    const captures = getUserMedia.mock.calls.length;
+    await connection.start();
+    expect(checkAvailable).toHaveBeenCalledOnce();
+    expect(getUserMedia.mock.calls.length).toBe(captures);
+    expect(fakeHost.fetchMock).not.toHaveBeenCalled();
+    expect(callbacks.onError).toHaveBeenCalledWith(expect.stringContaining("administrator access"));
+  });
+
+  it("stops a microphone grant that arrives after the composer disappears", async () => {
+    let resolve!: (result: unknown) => void;
+    getUserMedia.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const { connection, pause } = makeConnection();
+    const starting = connection.start();
+    connection.stop();
+    resolve(stream);
+    await starting;
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(fakeHost.fetchMock).not.toHaveBeenCalled();
+    expect(peer.client.close).toHaveBeenCalledOnce();
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(pause).toHaveBeenCalledOnce();
+  });
+
+  it("aborts pending SDP before applying an answer to an old peer", async () => {
+    let resolve!: (result: Response) => void;
+    fakeHost.fetchMock.mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }));
+    const { connection } = makeConnection();
+    const starting = connection.start();
+    await vi.waitFor(() => expect(fakeHost.fetchMock).toHaveBeenCalledOnce());
+    const [url, request] = fakeHost.fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("webhooks/coordinator-sdp");
+    expect(request.body).toBe("v=0\r\n");
+    expect(request.headers).toEqual({ "Content-Type": "application/sdp" });
+    connection.stop();
+    expect(request.signal?.aborted).toBe(true);
+    resolve(new Response("v=0\n"));
+    await starting;
+    expect(peer.setRemoteDescription).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it("passes the selected model to the server when creating the next Realtime connection", async () => {
+    const { connection } = makeConnection({}, "gpt-realtime-2.1");
+    try {
+      await connection.start();
+      expect(fakeHost.fetchMock).toHaveBeenCalledExactlyOnceWith(
+        "webhooks/coordinator-sdp?model=gpt-realtime-2.1",
+        expect.objectContaining({ method: "POST", body: "v=0\r\n" }),
+      );
+    } finally {
+      connection.stop();
+    }
+  });
+
+  it.each([
+    ["openai_key_missing", /Configure an OpenAI API key/],
+    ["openai_key_rejected", /Check the OpenAI API key and its project permissions/],
+    ["openai_rate_limited", /Check your OpenAI project’s usage limits/],
+    ["openai_quota_exceeded", /Check billing and credits/],
+    ["openai_model_unavailable", /OpenAI project has access to the Realtime model/],
+    ["openai_offer_rejected", /OpenAI rejected the WebRTC offer/],
+    ["openai_unavailable", /OpenAI Realtime is temporarily unavailable/],
+    ["unknown", /voice signaling request failed/],
+  ])("shows a safe message for signaling code %s", async (code, message) => {
+    fakeHost.fetchMock.mockResolvedValueOnce(Response.json(
+      { code, error: "raw provider text that must not be displayed" },
+      { status: 502 },
+    ));
+    const { connection, callbacks } = makeConnection();
+    await connection.start();
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(message));
+    expect(peer.setRemoteDescription).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it("identifies a failed local WebRTC offer before contacting the relay", async () => {
+    peer.createOffer.mockRejectedValueOnce(new Error("browser details"));
+    const { connection, callbacks } = makeConnection();
+    await connection.start();
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/could not prepare a WebRTC offer/i));
+    expect(fakeHost.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports permission denied with an actionable microphone message", async () => {
+    getUserMedia.mockRejectedValueOnce(new DOMException("", "NotAllowedError"));
+    const { connection, callbacks } = makeConnection();
+    await connection.start();
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Allow microphone access/));
+    expect(fakeHost.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports an invalid or incompatible remote SDP separately from signaling", async () => {
+    peer.setRemoteDescription.mockRejectedValueOnce(new Error("browser details"));
+    const { connection, callbacks } = makeConnection();
+    await connection.start();
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/could not apply the WebRTC answer/i));
+  });
+
+  it("reports timed-out WebRTC negotiation after accepting the server answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection, callbacks } = makeConnection();
+      await connection.start();
+      expect(callbacks.onState).toHaveBeenLastCalledWith("connecting");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/timed out while connecting the audio/i));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("distinguishes a missing Realtime session from a failed WebRTC connection", async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection, callbacks } = makeConnection();
+      await connection.start();
+      peer.connect();
+      expect(callbacks.onState).toHaveBeenLastCalledWith("initializing");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/voice session did not become ready/i));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("mutes microphone uplink during extraction and exposes manual playback if autoplay fails", async () => {
+    const interrupt = vi.fn(async () => ({ status: "cancelled" as const }));
+    const { connection, callbacks, play, audio } = makeConnection({ interrupt });
+    await connection.start();
+    peer.connect();
+    peer.client.receive({ type: "session.created" });
+    peer.client.receive({ type: "session.updated" });
+    await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("listening"));
+    peer.client.receive({ type: "input_audio_buffer.committed", item_id: "audio" });
+    expect(track.enabled).toBe(false);
+    expect(callbacks.onState).toHaveBeenLastCalledWith("processing");
+    expect(track.stop).not.toHaveBeenCalled();
+    peer.client.receive({ type: "response.created", response: {
+      id: "query", metadata: { purpose: "coordinator_voice_question", input_id: "audio" },
+    } });
+    peer.client.receive({ type: "response.done", response: { id: "query", status: "completed", output: [{
+      type: "function_call", status: "completed", name: "ask_agent", call_id: "call",
+      arguments: JSON.stringify({ question: "Any updates?" }),
+    }] } });
+    await vi.waitFor(() => expect(peer.client.send).toHaveBeenCalledTimes(4));
+    peer.dispatchEvent(Object.assign(new Event("track"), { track: { kind: "audio", stop: vi.fn() } }));
+    play.mockRejectedValueOnce(new DOMException("Autoplay blocked", "NotAllowedError"));
+    peer.client.receive({ type: "response.created", response: {
+      id: "reply", metadata: { purpose: "coordinator_voice_reply", input_id: "audio" },
+    } });
+    expect(track.enabled).toBe(true);
+    peer.client.receive({
+      type: "response.output_audio_transcript.delta", response_id: "reply",
+      item_id: "audio-output", output_index: 0, content_index: 0, delta: "Review the release",
+    });
+    expect(callbacks.onCaption).toHaveBeenLastCalledWith("Review the release");
+    await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("playback-blocked"));
+    expect(audio.controls).toBe(true);
+    audio.dispatchEvent(new Event("playing"));
+    expect(callbacks.onState).toHaveBeenLastCalledWith("speaking");
+    peer.client.receive({ type: "input_audio_buffer.speech_started", item_id: "follow-up" });
+    expect(audio.muted).toBe(true);
+    expect(callbacks.onCaption).toHaveBeenLastCalledWith("");
+    expect(track.enabled).toBe(true);
+    expect(interrupt).not.toHaveBeenCalled();
+    connection.stop();
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the microphone open during a pending coordinator call", async () => {
+    vi.useFakeTimers();
+    const { connection, callbacks } = makeConnection();
+    let askSignal: AbortSignal | undefined;
+    callbacks.ask.mockImplementationOnce((_question: string, signal: AbortSignal) => {
+      askSignal = signal;
+      return new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve({
+          status: "completed", text: "Late result.", sessionId: "session", turnId: "turn",
+        }), { once: true });
+      });
+    });
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      peer.client.receive({ type: "session.updated" });
+      await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("listening"));
+      peer.client.receive({ type: "input_audio_buffer.committed", item_id: "audio" });
+      peer.client.receive({ type: "response.created", response: {
+        id: "query", metadata: { purpose: "coordinator_voice_question", input_id: "audio" },
+      } });
+      peer.client.receive({ type: "response.done", response: { id: "query", status: "completed", output: [{
+        type: "function_call", status: "completed", name: "ask_agent", call_id: "call",
+        arguments: JSON.stringify({ question: "Any updates?" }),
+      }] } });
+      await vi.waitFor(() => expect(callbacks.ask).toHaveBeenCalledOnce());
+      expect(track.enabled).toBe(true);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("waiting");
+      await vi.advanceTimersByTimeAsync(125_000);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("waiting");
+      expect(callbacks.onError).not.toHaveBeenCalled();
+    } finally {
+      connection.stop();
+      vi.useRealTimers();
+    }
+    expect(askSignal?.aborted).toBe(true);
+    expect(track.stop).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(peer.client.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the microphone before a locally routed reply starts generating", async () => {
+    const { connection, callbacks } = makeConnection();
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      peer.client.receive({ type: "session.updated" });
+      await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("listening"));
+      peer.client.receive({ type: "input_audio_buffer.committed", item_id: "audio" });
+      peer.client.receive({ type: "response.created", response: {
+        id: "query", metadata: { purpose: "coordinator_voice_question", input_id: "audio" },
+      } });
+      peer.client.receive({ type: "response.done", response: { id: "query", status: "completed", output: [{
+        type: "function_call", status: "completed", name: "answer_in_voice", call_id: "local",
+        arguments: JSON.stringify({ answer: "Already answered." }),
+      }] } });
+      expect(callbacks.ask).not.toHaveBeenCalled();
+      expect(track.enabled).toBe(true);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("preparing-reply");
+      expect(peer.client.send).toHaveBeenCalledTimes(4);
+    } finally {
+      connection.stop();
+    }
+  });
+
+  it("keeps the microphone muted through reply playback and drops buffered speech", async () => {
+    const { connection, callbacks, audio, play } = makeConnection();
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      peer.client.receive({ type: "session.updated" });
+      await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("listening"));
+      peer.client.receive({ type: "input_audio_buffer.committed", item_id: "audio" });
+      connection.setMuted(true);
+      peer.client.receive({ type: "response.created", response: {
+        id: "query", metadata: { purpose: "coordinator_voice_question", input_id: "audio" },
+      } });
+      peer.client.receive({ type: "response.done", response: { id: "query", status: "completed", output: [{
+        type: "function_call", status: "completed", name: "ask_agent", call_id: "call",
+        arguments: JSON.stringify({ question: "Any updates?" }),
+      }] } });
+      await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("preparing-reply"));
+      expect(track.enabled).toBe(false);
+      peer.dispatchEvent(Object.assign(new Event("track"), { track: { kind: "audio", stop: vi.fn() } }));
+      peer.client.receive({ type: "response.created", response: {
+        id: "reply", metadata: { purpose: "coordinator_voice_reply", input_id: "audio" },
+      } });
+      expect(track.enabled).toBe(false);
+      peer.client.receive({ type: "input_audio_buffer.speech_started", item_id: "buffered" });
+      expect(audio.muted).toBe(false);
+      expect(play).toHaveBeenCalledOnce();
+      connection.setMuted(false);
+      expect(track.enabled).toBe(true);
+      peer.client.receive({ type: "input_audio_buffer.committed", item_id: "buffered" });
+      expect(callbacks.onState).toHaveBeenLastCalledWith("speaking");
+      expect(audio.muted).toBe(false);
+      expect(callbacks.ask).toHaveBeenCalledOnce();
+    } finally {
+      connection.stop();
+    }
+  });
+
+  it("parks the listening idle timer while muted and restarts it when unmuted", async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection, callbacks } = makeConnection();
+      connection.setMuted(true);
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      peer.client.receive({ type: "session.updated" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("listening");
+      expect(track.enabled).toBe(false);
+      expect(track.stop).not.toHaveBeenCalled();
+      connection.setMuted(false);
+      expect(track.enabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(track.stop).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("idle");
+      expect(track.stop).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves WebRTC setup timeouts while muted", async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection, callbacks } = makeConnection();
+      connection.setMuted(true);
+      await connection.start();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/timed out while connecting the audio/i));
+      expect(callbacks.onState).toHaveBeenLastCalledWith("idle");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes the microphone and peer after a bounded silence", async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection, callbacks } = makeConnection();
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      peer.client.receive({ type: "session.updated" });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("idle");
+      expect(callbacks.onError).not.toHaveBeenCalled();
+      expect(track.stop).toHaveBeenCalledOnce();
+      expect(peer.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the browser-created oai-events channel after the peer connects", async () => {
+    const { connection, callbacks } = makeConnection();
+    await connection.start();
+    const server = new FakeChannel();
+    peer.addServerChannel(server);
+    server.receive({ type: "session.created" });
+    expect(peer.createDataChannel).toHaveBeenCalledExactlyOnceWith("oai-events");
+    expect(peer.client.send).not.toHaveBeenCalled();
+    peer.connect();
+    expect(server.send).not.toHaveBeenCalled();
+    peer.client.receive({ type: "session.created" });
+    expect(peer.client.send).toHaveBeenCalledOnce();
+    expect(server.send).not.toHaveBeenCalled();
+    expect(peer.replaceTrack).not.toHaveBeenCalled();
+    peer.client.receive({ type: "session.updated" });
+    await vi.waitFor(() => expect(peer.replaceTrack).toHaveBeenCalledExactlyOnceWith(track));
+    expect(callbacks.onState).toHaveBeenLastCalledWith("listening");
+    connection.stop();
+    expect(peer.client.close).toHaveBeenCalledOnce();
+  });
+});

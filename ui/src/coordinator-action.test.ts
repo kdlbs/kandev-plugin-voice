@@ -1,0 +1,148 @@
+import { createElement } from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import { installFakeHost } from "./test-host";
+import { CoordinatorVoiceAction } from "./coordinator-action";
+import type { PluginConversationVoiceActivity } from "./host";
+
+type ConnectionCallbacks = {
+  onState(state: string): void;
+  onCaption(caption: string): void;
+  getActivity?(signal: AbortSignal): unknown;
+  interrupt?(): Promise<unknown>;
+};
+
+const { start, setMuted } = vi.hoisted(() => ({
+  start: vi.fn<(callbacks: ConnectionCallbacks) => void>(),
+  setMuted: vi.fn<(muted: boolean) => void>(),
+}));
+
+vi.mock("./coordinator-connection", () => ({
+  CoordinatorVoiceConnection: class {
+    constructor(_audio: unknown, readonly callbacks: ConnectionCallbacks) {}
+    start() { start(this.callbacks); this.callbacks.onState("listening"); }
+    stop() { this.callbacks.onState("idle"); }
+    setMuted(muted: boolean) { setMuted(muted); }
+  },
+}));
+
+it("renders a plugin-owned voice panel with captions until the conversation ends", () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  const view = render(createElement(CoordinatorVoiceAction, {
+    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+  }));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
+    const panel = screen.getByRole("region", { name: "Voice conversation" });
+    expect(within(panel).getByRole("status").textContent).toBe("Listening");
+    fireEvent.pointerDown(document.body);
+    const callbacks = start.mock.lastCall?.[0];
+    act(() => {
+      callbacks?.onState("speaking");
+      callbacks?.onCaption("The release is ready.");
+    });
+    expect(within(panel).getByText("The release is ready.")).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "End voice conversation" }));
+    expect(screen.queryByRole("region", { name: "Voice conversation" })).toBeNull();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("forwards native actions without interrupting the agent when voice stops", async () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  const activity: PluginConversationVoiceActivity = {
+    state: "working", tools: [{ label: "Read files", status: "running" }],
+  };
+  const conversation = {
+    ask: vi.fn(),
+    getActivity: vi.fn(() => activity),
+    interrupt: vi.fn(async () => ({ status: "cancelled" as const })),
+  };
+  const props = { coordinator: conversation, disabled: false, touch: false, voice: "marin" } as const;
+  const view = render(createElement(CoordinatorVoiceAction, props));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
+    const callbacks = start.mock.lastCall?.[0];
+    expect(callbacks?.getActivity?.(new AbortController().signal)).toBe(activity);
+    expect(conversation.interrupt).not.toHaveBeenCalled();
+    await expect(callbacks?.interrupt?.()).resolves.toEqual({ status: "cancelled" });
+    expect(conversation.interrupt).toHaveBeenCalledOnce();
+    view.rerender(createElement(CoordinatorVoiceAction, { ...props, disabled: true }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Voice conversation" })).getByRole("button", { name: "End voice conversation" }));
+    expect(conversation.interrupt).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Talk to agent" }).hasAttribute("disabled")).toBe(true);
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("controls microphone mute in the plugin panel and resets it between conversations", () => {
+  setMuted.mockClear();
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  const view = render(createElement(CoordinatorVoiceAction, {
+    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+  }));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
+    const panel = screen.getByRole("region", { name: "Voice conversation" });
+    const mute = within(panel).getByRole("button", { name: "Mute microphone" });
+    fireEvent.click(mute);
+    expect(setMuted).toHaveBeenLastCalledWith(true);
+    expect(mute.getAttribute("aria-pressed")).toBe("true");
+    expect(within(panel).getByRole("status").textContent).toBe("Microphone muted");
+    act(() => start.mock.lastCall?.[0]?.onState("speaking"));
+    expect(within(panel).getByRole("status").textContent).toBe("Playing the reply");
+    fireEvent.click(within(panel).getByRole("button", { name: "End voice conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
+    expect(within(screen.getByRole("region")).getByRole("button", {
+      name: "Mute microphone",
+    }).getAttribute("aria-pressed")).toBe("false");
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("prevents a second control from opening a concurrent connection", () => {
+  start.mockClear();
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  const coordinator = { coordinatorId: "test", workspaceId: "test", ask: vi.fn() };
+  const props = { coordinator, disabled: false, touch: false, voice: "marin" as const };
+  const first = render(createElement(CoordinatorVoiceAction, props));
+  const second = render(createElement(CoordinatorVoiceAction, props));
+  try {
+    const [firstControl, secondControl] = screen.getAllByRole("button", { name: "Talk to agent" });
+    if (!firstControl || !secondControl) throw new Error("Expected both voice controls");
+    fireEvent.click(firstControl);
+    fireEvent.click(secondControl);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(secondControl.hasAttribute("disabled")).toBe(true);
+    first.unmount();
+    expect(secondControl.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(secondControl);
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    first.unmount();
+    second.unmount();
+    vi.unstubAllGlobals();
+  }
+});

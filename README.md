@@ -1,21 +1,31 @@
 # kandev-plugin-voice
 
-Voice Mode for [kandev](https://github.com/kdlbs/kandev): dictate a prompt into
-any native composer instead of typing it.
+Voice Mode adds dictation to Kandev composers. The development build also lets you talk to the agent in an open chat.
 
 The microphone button appears beside the existing composer controls in task
 chat, Quick Chat, task creation and new-session creation, on desktop and on a
 phone. On Kandev v0.97.0, the Quick Chat setup composer also exposes the plugin
-action: dictate the opening prompt there, then start the session. Speak, and
-the transcript is inserted at your cursor. kandev keeps ownership of the draft
-and of submission throughout — the plugin never builds or sends a message
-itself.
+action. Dictate the opening prompt there, then start the session. Kandev inserts
+the transcript at your cursor and manages the draft and submission.
 
 ![The kandev chat composer with the dictation button beside the native controls](docs/media/composer.png)
 
 Press it and it records; press again and the transcript lands at the caret.
 
 ![The composer while recording, the dictation button tinted and pulsing](docs/media/recording.png)
+
+## Talk to an agent on stock Kandev
+
+This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the launcher, call panel, captions, microphone mute, model selection, and Realtime connection.
+
+1. Open **Settings → Plugins → Voice Mode**. Choose the conversation model and voice. Configure the shared OpenAI key or separate transcription and Realtime keys in the operator settings.
+2. As an instance administrator, open an ordinary task chat or Quick Chat with an existing session. Select **Talk to agent** beside the dictation microphone and allow microphone access.
+3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The written prompt has a unique voice request ID. The plugin uses this ID to identify the answering turn.
+4. Use the microphone button to mute yourself. End the call to disconnect. Use Kandev’s native agent stop control to interrupt agent work.
+
+The browser streams microphone audio directly to OpenAI. When a request needs native work, the plugin sends the request through Kandev and returns the final response to the voice model. Voice calls can incur charges for both Realtime and the selected agent. See [stock-core integration findings](docs/stock-core/README.md) for limitations and the proposed host changes.
+
+[OpenAI Realtime WebRTC setup](https://developers.openai.com/api/docs/guides/realtime-webrtc)
 
 This plugin was extracted from kandev core, which shipped Voice Mode until the
 composer capability and authenticated-webhook host APIs made a standalone
@@ -42,7 +52,7 @@ leaving a dead button.
    below). Source builds using public SDK **0.1.0** require kandev **v0.99.0**
    or newer, as declared by both SDK release records. Keep the leading `v` in
    the manifest so older installers also reject this archive safely.
-2. Optional: paste an **OpenAI API key** into the plugin's settings form to
+2. Optional: save a **Transcription API key** or **Shared API key** in the plugin's settings to
    enable the server engine for everyone on the install. Without it, the two
    browser engines still work and no audio ever reaches your server.
 3. Each user picks their engine, language, activation style and auto-send under

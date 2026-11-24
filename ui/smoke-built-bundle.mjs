@@ -134,6 +134,7 @@ function hostFixture(withAction) {
     api: {
       fetch: async () => new Response("{}", { status: 200 }),
       baseUrl: "https://voice-plugin.test",
+      invokeAction: async () => ({ status: "no-reply" }),
     },
     ui,
     theme: "light",
@@ -223,6 +224,10 @@ for (const withAction of [true, false]) {
     });
     assert.deepEqual(composer.inserted, [`fixture transcript for ${surface}`]);
 
+    const voice = container.querySelector('[data-testid="voice-plugin-chat-voice"]');
+    assert.equal(Boolean(voice), surface === "task-chat" || surface === "quick-chat", "only stock session composers expose voice");
+    assert.equal(components.has("chat-voice-actions"), false, "plugin does not register a custom host slot");
+
     await act(async () => root.unmount());
     container.remove();
     registeredPlugin.destroy();
@@ -230,4 +235,4 @@ for (const withAction of [true, false]) {
 }
 
 window.close();
-console.log("built bundle smoke passed on all four composer surfaces and both host paths");
+console.log("built bundle smoke passed on four stock composer surfaces");

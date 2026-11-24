@@ -1,10 +1,8 @@
 /**
  * kandev Voice Mode — plugin entry point.
  *
- * Registers one composer action for each of the four native prompt composers,
- * a settings surface, and the dictation keyboard shortcut. Everything else is
- * host-owned: kandev keeps ownership of the draft, of submission, and of the
- * shortcut registry.
+ * Registers dictation in native composers, voice conversations in chat,
+ * and the settings and shortcut for Voice Mode.
  */
 import { PLUGIN_ID, setHost, clearHost, type PluginHostApi, type PluginRegistry } from "./host";
 import { VoiceComposerAction } from "./composer-action";
@@ -12,6 +10,7 @@ import { VoiceSettingsPage } from "./settings-page";
 import { toggleFocusedAction, resetActions } from "./active-action";
 import { loadSettings, resetSettingsStore, startSettingsSync } from "./settings";
 import { resetRelayProbe } from "./use-dictation";
+import { stopActiveVoiceSession } from "./voice-session";
 
 /**
  * The composer slots kandev renders. `chat-input-actions` covers task chat and
@@ -57,6 +56,7 @@ export const plugin = {
     // those registrations closed over, so a disable/enable cycle in the same
     // tab starts clean rather than replaying a stale host or settings cache.
     resetActions();
+    stopActiveVoiceSession();
     resetSettingsStore();
     resetRelayProbe();
     clearHost();

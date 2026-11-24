@@ -498,3 +498,24 @@ describe("Voice composer Action compatibility", () => {
     expect(screen.getAllByRole("button")).toHaveLength(1);
   });
 });
+
+describe("stock conversation voice action", () => {
+  it("uses the same composer slot as dictation when a stock task session is available", () => {
+    const props = makeSlotProps();
+    const { rerender } = renderAction(props);
+    expect(screen.queryByTestId("voice-plugin-chat-voice")).toBeNull();
+    fakeHost.api.invokeAction = vi.fn();
+    rerender(React.createElement(VoiceComposerAction, {
+      slotProps: { ...props, activeSessionId: null },
+    }));
+    expect(screen.queryByTestId("voice-plugin-chat-voice")).toBeNull();
+    rerender(React.createElement(VoiceComposerAction, { slotProps: { ...props } }));
+    expect(screen.getByRole("button", { name: "Talk to agent" })).toBeTruthy();
+    expect(screen.getByTestId("voice-plugin-button")).toBeTruthy();
+    rerender(React.createElement(VoiceComposerAction, { slotProps: {
+      ...props, surface: "new-session",
+    } }));
+    expect(screen.queryByTestId("voice-plugin-chat-voice")).toBeNull();
+    expect(screen.getByTestId("voice-plugin-button")).toBeTruthy();
+  });
+});
