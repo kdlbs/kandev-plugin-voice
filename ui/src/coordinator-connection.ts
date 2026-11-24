@@ -6,6 +6,7 @@ import type { RealtimeModel, RealtimeVoice } from "./settings";
 
 export type CoordinatorVoiceState =
   | "checking-access"
+  | "awaiting-microphone"
   | "requesting"
   | "preparing"
   | "signaling"
@@ -47,6 +48,27 @@ function waitForIce(peer: RTCPeerConnection, signal: AbortSignal): Promise<void>
   });
 }
 
+function untilAborted<T>(operation: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      signal.removeEventListener("abort", abort);
+      resolve(undefined);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    operation.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function signalingError(response: Response): Promise<string> {
   const body = await response.json().catch(() => null) as { code?: unknown } | null;
   switch (body?.code) {
@@ -80,6 +102,7 @@ export class CoordinatorVoiceConnection {
   private output: MediaStream | null = null;
   private eventChannel: RTCDataChannel | null = null;
   private turn: CoordinatorVoiceTurn | undefined;
+  private requestMicrophone: (() => void) | undefined;
   private state: CoordinatorVoiceState = "idle";
   private userMuted = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -100,13 +123,21 @@ export class CoordinatorVoiceConnection {
     try {
       if (this.callbacks.checkAvailable) {
         errorMessage = "chatVoiceAccessDenied";
-        this.setState("checking-access", 15_000, "chatVoiceAccessDenied");
-        const available = await this.callbacks.checkAvailable(this.signal);
+        this.setState("checking-access", 15_000, "chatVoiceAccessTimedOut");
+        const available = await untilAborted(this.callbacks.checkAvailable(this.signal), this.signal);
         if (this.signal.aborted) return;
         if (!available) {
           this.fail(t("chatVoiceAccessDenied"));
           return;
         }
+        const permission = navigator.userActivation?.isActive ? undefined : await this.microphonePermission();
+        if (this.signal.aborted) return;
+        if (permission === "denied") {
+          this.fail(t("coordinatorVoicePermissionDenied"));
+          return;
+        }
+        const needsGesture = !navigator.userActivation?.isActive && permission !== "granted";
+        if (!(await (needsGesture ? this.waitForMicrophoneGesture() : this.openMicrophone())) || this.signal.aborted) return;
         errorMessage = "coordinatorVoiceOfferFailed";
       }
       const peer = new RTCPeerConnection();
@@ -230,8 +261,8 @@ export class CoordinatorVoiceConnection {
         this.playAudio();
       });
 
-      this.setState("requesting", 30_000, "coordinatorVoicePermissionTimedOut");
-      if (!(await this.captureMicrophone())) return;
+      if (!this.microphone && !(await this.openMicrophone())) return;
+      if (this.signal.aborted) return;
       this.setState("preparing", 15_000, "coordinatorVoiceOfferTimedOut");
       const offer = await peer.createOffer();
       if (this.signal.aborted) return;
@@ -267,6 +298,45 @@ export class CoordinatorVoiceConnection {
     } catch {
       this.fail(t(errorMessage));
     }
+  }
+
+  enableMicrophone(): void {
+    this.requestMicrophone?.();
+  }
+
+  private async microphonePermission(): Promise<PermissionState | undefined> {
+    try {
+      const query = navigator.permissions?.query({ name: "microphone" as PermissionName });
+      return query ? (await untilAborted(query, this.signal))?.state : undefined;
+    } catch {
+      // Not all browsers expose microphone permissions through this API.
+      return undefined;
+    }
+  }
+
+  private waitForMicrophoneGesture(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const clear = () => {
+        this.requestMicrophone = undefined;
+        this.signal.removeEventListener("abort", abort);
+      };
+      const abort = () => {
+        clear();
+        resolve(false);
+      };
+      this.requestMicrophone = () => {
+        clear();
+        // Call getUserMedia in the button's event, after the asynchronous access check.
+        void this.openMicrophone().then((available) => resolve(Boolean(available)));
+      };
+      this.signal.addEventListener("abort", abort, { once: true });
+      this.setState("awaiting-microphone", 60_000, "chatVoiceEnableTimedOut");
+    });
+  }
+
+  private openMicrophone(): Promise<boolean | undefined> {
+    this.setState("requesting", 30_000, "coordinatorVoicePermissionTimedOut");
+    return untilAborted(this.captureMicrophone(), this.signal);
   }
 
   setMuted(muted: boolean): void {
@@ -314,9 +384,13 @@ export class CoordinatorVoiceConnection {
       return true;
     } catch (error) {
       const micError = mapMicError(error);
-      this.fail(micError.code === "permission-denied"
-        ? t("coordinatorVoicePermissionDenied")
-        : micError.message);
+      const name = typeof error === "object" && error !== null && "name" in error ? error.name : undefined;
+      const message = name === "NotSupportedError" ? t("coordinatorVoiceMicrophoneUnsupported")
+        : name === "NotReadableError" || name === "AbortError" ? t("coordinatorVoiceMicrophoneBusy")
+        : name === "NotFoundError" || name === "OverconstrainedError" ? t("coordinatorVoiceMicrophoneMissing")
+        : micError.code === "permission-denied" ? t("coordinatorVoicePermissionDenied")
+        : micError.message;
+      this.fail(message);
       return false;
     }
   }

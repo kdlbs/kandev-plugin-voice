@@ -8,13 +8,15 @@ import type { PluginConversationVoiceActivity } from "./host";
 type ConnectionCallbacks = {
   onState(state: string): void;
   onCaption(caption: string): void;
+  onError(error: string): void;
   getActivity?(signal: AbortSignal): unknown;
   interrupt?(): Promise<unknown>;
 };
 
-const { start, setMuted } = vi.hoisted(() => ({
+const { start, setMuted, enableMicrophone } = vi.hoisted(() => ({
   start: vi.fn<(callbacks: ConnectionCallbacks) => void>(),
   setMuted: vi.fn<(muted: boolean) => void>(),
+  enableMicrophone: vi.fn(),
 }));
 
 vi.mock("./coordinator-connection", () => ({
@@ -23,6 +25,7 @@ vi.mock("./coordinator-connection", () => ({
     start() { start(this.callbacks); this.callbacks.onState("listening"); }
     stop() { this.callbacks.onState("idle"); }
     setMuted(muted: boolean) { setMuted(muted); }
+    enableMicrophone() { enableMicrophone(); }
   },
 }));
 
@@ -48,6 +51,35 @@ it("renders a plugin-owned voice panel with captions until the conversation ends
     expect(within(panel).getByText("The release is ready.")).toBeTruthy();
     fireEvent.click(within(panel).getByRole("button", { name: "End voice conversation" }));
     expect(screen.queryByRole("region", { name: "Voice conversation" })).toBeNull();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers a microphone gesture and retains the retryable error after capture fails", () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  const view = render(createElement(CoordinatorVoiceAction, {
+    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+  }));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
+    const callbacks = start.mock.lastCall?.[0];
+    act(() => callbacks?.onState("awaiting-microphone"));
+    fireEvent.click(screen.getByRole("button", { name: "Enable microphone" }));
+    expect(enableMicrophone).toHaveBeenCalledOnce();
+    act(() => {
+      callbacks?.onState("idle");
+      callbacks?.onError("Check your browser’s microphone settings.");
+    });
+    expect(screen.getByRole("alert").textContent).toMatch(/microphone settings/);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Listening");
   } finally {
     view.unmount();
     vi.unstubAllGlobals();

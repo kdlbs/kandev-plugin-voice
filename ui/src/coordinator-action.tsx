@@ -9,6 +9,7 @@ import { activeVoiceSession, claimVoiceSession, releaseVoiceSession, subscribeVo
 
 const STATUS: Record<Exclude<CoordinatorVoiceState, "idle">, StringKey> = {
   "checking-access": "chatVoiceCheckingAccess",
+  "awaiting-microphone": "chatVoiceAwaitingMicrophone",
   requesting: "coordinatorVoiceRequesting",
   preparing: "coordinatorVoicePreparing",
   signaling: "coordinatorVoiceSignaling",
@@ -43,6 +44,7 @@ export function CoordinatorVoiceAction({
 }) {
   const [state, setState] = useState<CoordinatorVoiceState>("idle");
   const [caption, setCaption] = useState("");
+  const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
   const audio = useRef<HTMLAudioElement>(null);
@@ -87,6 +89,7 @@ export function CoordinatorVoiceAction({
       return;
     }
     if (!supported || disabled || !audio.current || activeVoiceSession()) return;
+    setError("");
     const connection = new CoordinatorVoiceConnection(audio.current, {
       checkAvailable: coordinator.checkAvailable?.bind(coordinator),
       ask: (question, signal) => coordinator.ask(question, signal),
@@ -101,7 +104,7 @@ export function CoordinatorVoiceAction({
         }
         setState(next);
       },
-      onError: (message) => maybeHost()?.toast.error(message),
+      onError: setError,
       onCaption: setCaption,
     }, voice, model);
     if (!claimVoiceSession(connection)) return;
@@ -179,14 +182,28 @@ export function CoordinatorVoiceAction({
       maybeHost()?.toast.error(t("coordinatorVoicePlayRequired"));
     });
   };
-  const panel = running && (
+  const panel = (running || error) && (
     <section className="kv-voice-panel" role="region" aria-label={t("chatVoicePanel")} data-testid="voice-plugin-panel">
       <header key="status" className="kv-voice-panel-status">
         <span key="icon" aria-hidden="true" className="kv-voice-panel-icon" data-state={state} data-muted={muted}>
           <IconWaveform className="kv-icon" />
         </span>
-        <p key="label" role="status">{status}</p>
+        <p key="label" role="status">{error ? t("chatVoiceStartupFailed") : status}</p>
       </header>
+      {error && <p key="error" role="alert" className="kv-voice-panel-caption">{error}</p>}
+      {state === "awaiting-microphone" && (
+        <Button
+          key="enable"
+          type="button"
+          size="sm"
+          onClick={() => active.current?.enableMicrophone()}
+        >
+          {t("chatVoiceEnableMicrophone")}
+        </Button>
+      )}
+      {state === "requesting" && (
+        <p key="permission" className="kv-voice-panel-caption">{t("chatVoiceMicrophonePermissionHelp")}</p>
+      )}
       {state === "playback-blocked" && (
         <Button key="play" type="button" size="sm" variant="outline" onClick={play}>
           {t("chatVoicePlay")}
@@ -195,33 +212,40 @@ export function CoordinatorVoiceAction({
       {caption && (state === "speaking" || state === "playback-blocked") && (
         <p key="caption" className="kv-voice-panel-caption" dir="auto">{caption}</p>
       )}
-      <div key="controls" className="kv-voice-panel-controls">
-        <Button
-          key="mute"
-          type="button"
-          size="sm"
-          variant="outline"
-          title={muteLabel}
-          aria-label={t("coordinatorVoiceMute")}
-          aria-pressed={muted}
-          data-testid="voice-plugin-mute"
-          onClick={toggleMute}
-        >
-          <MuteIcon key="icon" className="kv-icon" />
-          <span key="label">{muteLabel}</span>
-        </Button>
-        <Button key="end" type="button" size="sm" variant="outline" onClick={stop}>
-          <IconPlayerStopFilled key="icon" className="kv-icon kv-icon--stop" />
-          <span key="label">{t("chatVoiceStop")}</span>
-        </Button>
-      </div>
+      {error ? (
+        <div key="error-controls" className="kv-voice-panel-controls">
+          <Button key="retry" type="button" size="sm" disabled={cannotStart} onClick={toggle}>{t("chatVoiceRetry")}</Button>
+          <Button key="dismiss" type="button" size="sm" variant="outline" onClick={() => setError("")}>{t("chatVoiceDismiss")}</Button>
+        </div>
+      ) : (
+        <div key="controls" className="kv-voice-panel-controls">
+          <Button
+            key="mute"
+            type="button"
+            size="sm"
+            variant="outline"
+            title={muteLabel}
+            aria-label={t("coordinatorVoiceMute")}
+            aria-pressed={muted}
+            data-testid="voice-plugin-mute"
+            onClick={toggleMute}
+          >
+            <MuteIcon key="icon" className="kv-icon" />
+            <span key="label">{muteLabel}</span>
+          </Button>
+          <Button key="end" type="button" size="sm" variant="outline" onClick={stop}>
+            <IconPlayerStopFilled key="icon" className="kv-icon kv-icon--stop" />
+            <span key="label">{t("chatVoiceStop")}</span>
+          </Button>
+        </div>
+      )}
     </section>
   );
 
   if (Popover && PopoverAnchor && PopoverContent) {
     const preventDefault = (event: Event) => event.preventDefault();
     return (
-      <Popover open={running} modal={false}>
+      <Popover open={Boolean(panel)} modal={false}>
         <PopoverAnchor key="anchor" asChild>{launcher}</PopoverAnchor>
         <PopoverContent
           key="panel"

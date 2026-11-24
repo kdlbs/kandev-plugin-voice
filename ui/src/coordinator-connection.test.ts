@@ -95,6 +95,61 @@ describe("OpenAI Realtime WebRTC connection", () => {
     expect(callbacks.onError).toHaveBeenCalledWith(expect.stringContaining("administrator access"));
   });
 
+  it("requests browser permission only on a fresh click after access verification", async () => {
+    const { connection, callbacks } = makeConnection({ checkAvailable: vi.fn(async () => true) });
+    const captures = getUserMedia.mock.calls.length;
+    const starting = connection.start();
+    await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("awaiting-microphone"));
+    expect(getUserMedia.mock.calls.length).toBe(captures);
+    connection.enableMicrophone();
+    expect(getUserMedia.mock.calls.length).toBe(captures + 1);
+    await starting;
+    expect(fakeHost.fetchMock).toHaveBeenCalledOnce();
+    connection.stop();
+  });
+
+  it.each(["active gesture", "granted permission"])("opens on one click with %s", async (condition) => {
+    const navigatorStub = {
+      mediaDevices: { getUserMedia },
+      userActivation: { isActive: condition === "active gesture" },
+      permissions: { query: vi.fn(async () => ({ state: "granted" })) },
+    };
+    vi.stubGlobal("navigator", navigatorStub);
+    const { connection, callbacks } = makeConnection({ checkAvailable: vi.fn(async () => true) });
+    const captures = getUserMedia.mock.calls.length;
+    const starting = connection.start();
+    try {
+      await vi.waitFor(() => expect(getUserMedia.mock.calls.length).toBe(captures + 1));
+      await starting;
+      expect(callbacks.onState).not.toHaveBeenCalledWith("awaiting-microphone");
+    } finally {
+      connection.stop();
+    }
+  });
+
+  it("settles the attempt when the browser prompt times out and releases a late microphone grant", async () => {
+    vi.useFakeTimers();
+    try {
+      let grant!: (result: unknown) => void;
+      getUserMedia.mockImplementationOnce(() => new Promise((resolve) => { grant = resolve; }));
+      const { connection, callbacks } = makeConnection({ checkAvailable: vi.fn(async () => true) });
+      const starting = connection.start();
+      await vi.advanceTimersByTimeAsync(0);
+      connection.enableMicrophone();
+      expect(callbacks.onState).toHaveBeenLastCalledWith("requesting");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await starting;
+      expect(callbacks.onState).toHaveBeenLastCalledWith("idle");
+      expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/site controls/i));
+      expect(fakeHost.fetchMock).not.toHaveBeenCalled();
+      grant(stream);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(track.stop).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops a microphone grant that arrives after the composer disappears", async () => {
     let resolve!: (result: unknown) => void;
     getUserMedia.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
