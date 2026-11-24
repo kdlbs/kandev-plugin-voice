@@ -27,17 +27,20 @@ export function stockConversationVoice(
   invoke: NonNullable<PluginHostApi["api"]["invokeAction"]>,
   taskId: string,
   sessionId: string,
+  interrupt?: NativeVoiceActions["interrupt"],
 ): NativeVoiceActions {
   const scope = { taskId, sessionId };
   return {
     async checkAvailable(signal) {
       try {
         const result = await invoke<Reply>("voice.reply", { ...scope, body: {} }, { signal });
-        return !signal.aborted && result?.status === "no-reply";
+        if (signal.aborted || result?.status !== "no-reply") return false;
+        return interrupt ? { interrupt: true } : true;
       } catch {
         return false;
       }
     },
+    interrupt,
     async getActivity(signal) {
       try {
         const result = await invoke<PluginConversationVoiceActivity>(

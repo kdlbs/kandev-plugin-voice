@@ -20,6 +20,7 @@ export interface PluginComposerCapability {
   insertText(text: string): { status: "inserted" | "ignored" | "unavailable" };
   focus(): { status: "focused" | "unavailable" };
   submit(): Promise<PluginComposerSubmitResult>;
+  interrupt?(signal: AbortSignal): Promise<{ status: "cancelled" | "idle" | "unavailable" }>;
 }
 
 export type PluginCoordinatorReplyResult =
@@ -37,10 +38,10 @@ export interface PluginConversationVoiceActivity {
 }
 
 export interface NativeVoiceActions {
-  checkAvailable?(signal: AbortSignal): Promise<boolean>;
+  checkAvailable?(signal: AbortSignal): Promise<boolean | { interrupt: boolean }>;
   ask(text: string, signal: AbortSignal): Promise<PluginCoordinatorReplyResult>;
   getActivity?(signal: AbortSignal): PluginConversationVoiceActivity | undefined | Promise<PluginConversationVoiceActivity | undefined>;
-  interrupt?(): Promise<{ status: "cancelled" | "idle" | "unavailable" }>;
+  interrupt?(signal: AbortSignal): Promise<{ status: "cancelled" | "idle" | "unavailable" }>;
 }
 
 export interface PluginComposerSlotProps {

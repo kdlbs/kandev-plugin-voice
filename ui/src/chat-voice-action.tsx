@@ -63,7 +63,9 @@ export function ChatVoiceAction({
   const invoke = pluginHost.api.invokeAction;
   if (!invoke || !taskId || !activeSessionId || (surface !== "task-chat" && surface !== "quick-chat")) return null;
   const props = { taskId, sessionId: activeSessionId, disabled, touch: presentation === "mobile", settings };
-  const actions = stockConversationVoice(invoke.bind(pluginHost.api), taskId, activeSessionId);
+  const actions = stockConversationVoice(
+    invoke.bind(pluginHost.api), taskId, activeSessionId, composer.composer.interrupt?.bind(composer.composer),
+  );
   const history = pluginHost.conversation;
   return typeof history?.useSessionTurns === "function" && typeof history.useSessionMessages === "function"
     ? <ObservedVoice {...props} actions={actions} history={history} />

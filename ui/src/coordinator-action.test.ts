@@ -10,7 +10,7 @@ type ConnectionCallbacks = {
   onCaption(caption: string): void;
   onError(error: string): void;
   getActivity?(signal: AbortSignal): unknown;
-  interrupt?(): Promise<unknown>;
+  interrupt?(signal: AbortSignal): Promise<unknown>;
 };
 
 const { start, setMuted, enableMicrophone } = vi.hoisted(() => ({
@@ -51,6 +51,40 @@ it("renders a plugin-owned voice panel with captions until the conversation ends
     expect(within(panel).getByText("The release is ready.")).toBeTruthy();
     fireEvent.click(within(panel).getByRole("button", { name: "End voice conversation" }));
     expect(screen.queryByRole("region", { name: "Voice conversation" })).toBeNull();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the caption footprint and only animates newly appended caption text after connection", () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  const view = render(createElement(CoordinatorVoiceAction, {
+    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+  }));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
+    const callbacks = start.mock.lastCall?.[0];
+    const panel = screen.getByRole("region", { name: "Voice conversation" });
+    act(() => callbacks?.onState("requesting"));
+    expect(panel.getAttribute("data-established")).toBe("false");
+    act(() => callbacks?.onState("speaking"));
+    expect(panel.getAttribute("data-established")).toBe("true");
+    const captionSlot = panel.querySelector(".kv-voice-caption-slot");
+    expect(captionSlot).toBeTruthy();
+    act(() => callbacks?.onCaption("The release"));
+    expect(captionSlot?.querySelector(".kv-voice-caption-new")?.textContent).toBe("The release");
+    act(() => callbacks?.onCaption("The release is ready."));
+    expect(captionSlot?.querySelector(".kv-voice-caption-new")?.textContent).toBe(" is ready.");
+    act(() => callbacks?.onCaption("Release ready."));
+    expect(captionSlot?.querySelector(".kv-voice-caption-new")).toBeNull();
+    act(() => callbacks?.onState("listening"));
+    expect(panel.querySelector(".kv-voice-caption-slot")).toBe(captionSlot);
+    expect(captionSlot?.textContent).toBe("");
   } finally {
     view.unmount();
     vi.unstubAllGlobals();
@@ -107,7 +141,7 @@ it("forwards native actions without interrupting the agent when voice stops", as
     const callbacks = start.mock.lastCall?.[0];
     expect(callbacks?.getActivity?.(new AbortController().signal)).toBe(activity);
     expect(conversation.interrupt).not.toHaveBeenCalled();
-    await expect(callbacks?.interrupt?.()).resolves.toEqual({ status: "cancelled" });
+    await expect(callbacks?.interrupt?.(new AbortController().signal)).resolves.toEqual({ status: "cancelled" });
     expect(conversation.interrupt).toHaveBeenCalledOnce();
     view.rerender(createElement(CoordinatorVoiceAction, { ...props, disabled: true }));
     fireEvent.click(within(screen.getByRole("region", { name: "Voice conversation" })).getByRole("button", { name: "End voice conversation" }));

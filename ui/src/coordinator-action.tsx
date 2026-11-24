@@ -29,6 +29,23 @@ const MUTED_STATUS: Partial<Record<CoordinatorVoiceState, StringKey>> = {
   speaking: "coordinatorVoiceSpeakingMuted",
 };
 
+const ESTABLISHED = new Set<CoordinatorVoiceState>([
+  "listening", "processing", "waiting", "preparing-reply", "speaking", "playback-blocked",
+]);
+
+type Caption = { text: string; newTextAt: number };
+
+function updateCaption(previous: Caption, text: string): Caption {
+  if (text === previous.text) return previous;
+  if (text.startsWith(previous.text)) return { text, newTextAt: previous.text.length };
+  // At the transcript cap, the oldest text rolls off. Animate only the new
+  // suffix. A provider correction replaces text without animating it again.
+  for (let overlap = Math.min(previous.text.length, text.length - 1); overlap >= 16; overlap--) {
+    if (text.startsWith(previous.text.slice(-overlap))) return { text, newTextAt: overlap };
+  }
+  return { text, newTextAt: text.length };
+}
+
 export function CoordinatorVoiceAction({
   coordinator,
   disabled,
@@ -43,16 +60,23 @@ export function CoordinatorVoiceAction({
   model?: RealtimeModel;
 }) {
   const [state, setState] = useState<CoordinatorVoiceState>("idle");
-  const [caption, setCaption] = useState("");
+  const [caption, setCaption] = useState<Caption>({ text: "", newTextAt: 0 });
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
   const audio = useRef<HTMLAudioElement>(null);
+  const captionSlot = useRef<HTMLParagraphElement>(null);
   const active = useRef<CoordinatorVoiceConnection | null>(null);
   const globalSession = useSyncExternalStore(subscribeVoiceSession, activeVoiceSession);
   const stop = useCallback(() => active.current?.stop(), []);
   const running = state !== "idle";
+  const established = ESTABLISHED.has(state);
+  const visibleCaption = (state === "speaking" || state === "playback-blocked") ? caption : undefined;
   const status = running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
+  useLayoutEffect(() => {
+    const slot = captionSlot.current;
+    if (slot && visibleCaption) slot.scrollTop = slot.scrollHeight;
+  }, [visibleCaption]);
   const connection = active.current;
   const toggleMute = useCallback(() => {
     if (!connection || connection !== active.current) return;
@@ -105,7 +129,7 @@ export function CoordinatorVoiceAction({
         setState(next);
       },
       onError: setError,
-      onCaption: setCaption,
+      onCaption: (text) => setCaption((previous) => updateCaption(previous, text)),
     }, voice, model);
     if (!claimVoiceSession(connection)) return;
     active.current = connection;
@@ -183,10 +207,12 @@ export function CoordinatorVoiceAction({
     });
   };
   const panel = (running || error) && (
-    <section className="kv-voice-panel" role="region" aria-label={t("chatVoicePanel")} data-testid="voice-plugin-panel">
+    <section className="kv-voice-panel" role="region" aria-label={t("chatVoicePanel")} data-testid="voice-plugin-panel" data-established={established}>
       <header key="status" className="kv-voice-panel-status">
         <span key="icon" aria-hidden="true" className="kv-voice-panel-icon" data-state={state} data-muted={muted}>
-          <IconWaveform className="kv-icon" />
+          {established
+            ? <span className="kv-voice-orb">{[0, 1, 2, 3, 4].map((filament) => <span key={filament} />)}</span>
+            : <IconWaveform className="kv-icon" />}
         </span>
         <p key="label" role="status">{error ? t("chatVoiceStartupFailed") : status}</p>
       </header>
@@ -209,8 +235,15 @@ export function CoordinatorVoiceAction({
           {t("chatVoicePlay")}
         </Button>
       )}
-      {caption && (state === "speaking" || state === "playback-blocked") && (
-        <p key="caption" className="kv-voice-panel-caption" dir="auto">{caption}</p>
+      {established && (
+        <p key="caption" className="kv-voice-panel-caption kv-voice-caption-slot" dir="auto" ref={captionSlot}>
+          {visibleCaption?.text.slice(0, visibleCaption.newTextAt)}
+          {visibleCaption && visibleCaption.newTextAt < visibleCaption.text.length && (
+            <span key={visibleCaption.text} className="kv-voice-caption-new">
+              {visibleCaption.text.slice(visibleCaption.newTextAt)}
+            </span>
+          )}
+        </p>
       )}
       {error ? (
         <div key="error-controls" className="kv-voice-panel-controls">
@@ -231,11 +264,11 @@ export function CoordinatorVoiceAction({
             onClick={toggleMute}
           >
             <MuteIcon key="icon" className="kv-icon" />
-            <span key="label">{muteLabel}</span>
+            <span key="label">{t(muted ? "chatVoiceUnmuteShort" : "chatVoiceMuteShort")}</span>
           </Button>
-          <Button key="end" type="button" size="sm" variant="outline" onClick={stop}>
+          <Button key="end" type="button" size="sm" variant="outline" aria-label={t("chatVoiceStop")} onClick={stop}>
             <IconPlayerStopFilled key="icon" className="kv-icon kv-icon--stop" />
-            <span key="label">{t("chatVoiceStop")}</span>
+            <span key="label">{t("chatVoiceEndShort")}</span>
           </Button>
         </div>
       )}

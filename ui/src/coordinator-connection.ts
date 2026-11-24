@@ -119,6 +119,7 @@ export class CoordinatorVoiceConnection {
   async start(): Promise<void> {
     if (this.signal.aborted || this.started) return;
     this.started = true;
+    let canInterrupt = !this.callbacks.checkAvailable;
     let errorMessage: StringKey = "coordinatorVoiceOfferFailed";
     try {
       if (this.callbacks.checkAvailable) {
@@ -130,6 +131,7 @@ export class CoordinatorVoiceConnection {
           this.fail(t("chatVoiceAccessDenied"));
           return;
         }
+        canInterrupt = typeof available === "object" && available.interrupt === true;
         const permission = navigator.userActivation?.isActive ? undefined : await this.microphonePermission();
         if (this.signal.aborted) return;
         if (permission === "denied") {
@@ -155,7 +157,7 @@ export class CoordinatorVoiceConnection {
         onCaption: this.callbacks.onCaption,
         ask: this.callbacks.ask,
         getActivity: this.callbacks.getActivity,
-        interrupt: this.callbacks.interrupt,
+        interrupt: canInterrupt ? this.callbacks.interrupt : undefined,
         send: (event) => {
           if (channel.readyState !== "open") throw new Error(t("coordinatorVoiceFailed"));
           channel.send(JSON.stringify(event));

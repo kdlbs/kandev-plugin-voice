@@ -44,3 +44,21 @@ it("reads stock scoped activity without sending a native prompt and fails closed
   await expect(actions.getActivity?.(signal)).resolves.toBeUndefined();
   expect(invoke.mock.calls.map(([key]) => key)).toEqual(["voice.activity", "voice.activity"]);
 });
+
+it("only advertises interrupt after the scoped stock preflight and forwards the current voice lifetime", async () => {
+  const invoke = vi.fn().mockResolvedValueOnce({ status: "no-reply" });
+  const nativeInterrupt = vi.fn().mockResolvedValue({ status: "cancelled" });
+  const actions = stockConversationVoice(invoke, "task", "session", nativeInterrupt);
+  const signal = new AbortController().signal;
+  await expect(actions.checkAvailable?.(signal)).resolves.toEqual({ interrupt: true });
+  await expect(actions.interrupt?.(signal)).resolves.toEqual({ status: "cancelled" });
+  expect(nativeInterrupt).toHaveBeenCalledExactlyOnceWith(signal);
+  expect(invoke.mock.calls.map(([key]) => key)).toEqual(["voice.reply"]);
+});
+
+it("keeps a stock host without a native interrupt capability working", async () => {
+  const invoke = vi.fn().mockResolvedValueOnce({ status: "no-reply" });
+  const actions = stockConversationVoice(invoke, "task", "session");
+  await expect(actions.checkAvailable?.(new AbortController().signal)).resolves.toBe(true);
+  expect(actions.interrupt).toBeUndefined();
+});

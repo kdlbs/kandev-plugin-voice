@@ -14,14 +14,14 @@ Press it and it records; press again and the transcript lands at the caret.
 
 ![The composer while recording, the dictation button tinted and pulsing](docs/media/recording.png)
 
-## Talk to an agent on stock Kandev
+## Talk to an agent
 
 This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the launcher, call panel, captions, microphone mute, model selection, and Realtime connection.
 
 1. Open **Settings → Plugins → Voice Mode**. Choose the conversation model and voice. Configure the shared OpenAI key or separate transcription and Realtime keys in the operator settings.
 2. As an instance administrator, open an ordinary task chat or Quick Chat with an existing session. Select **Talk to agent** beside the dictation microphone and allow microphone access.
 3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The written prompt has a unique voice request ID. The plugin uses this ID to identify the answering turn.
-4. Use the microphone button to mute yourself. End the call to disconnect. Use Kandev’s native agent stop control to interrupt agent work.
+4. Use the microphone button to mute yourself. End the call to disconnect. On a host with turn interruption enabled, say **“Stop the agent’s current turn”** to stop its work and keep talking. On older hosts, use Kandev’s native agent stop control.
 
 The browser streams microphone audio directly to OpenAI. When a request needs native work, the plugin sends the request through Kandev and returns the final response to the voice model. Voice calls can incur charges for both Realtime and the selected agent. See [stock-core integration findings](docs/stock-core/README.md) for limitations and the proposed host changes.
 

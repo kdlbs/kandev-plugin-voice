@@ -480,7 +480,7 @@ export class CoordinatorVoiceTurn {
     }
     this.dispatchedCalls.add(call.id);
     this.stage = "interrupting";
-    const result = await this.callbacks.interrupt?.();
+    const result = await this.callbacks.interrupt?.(this.signal);
     if (this.signal.aborted) return;
 
     if (!result || result.status === "unavailable") {

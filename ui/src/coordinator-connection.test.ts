@@ -473,6 +473,22 @@ describe("OpenAI Realtime WebRTC connection", () => {
     }
   });
 
+  it.each([false, true])("registers explicit interruption only when preflight advertises it (%s)", async (allowed) => {
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia }, userActivation: { isActive: true } });
+    const interrupt = vi.fn(async () => ({ status: "idle" as const }));
+    const { connection } = makeConnection({ checkAvailable: async () => ({ interrupt: allowed }), interrupt });
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      const event = JSON.parse(peer.client.send.mock.calls[0]?.[0]);
+      expect(event.session.tools.some((tool: { name: string }) => tool.name === "interrupt_agent")).toBe(allowed);
+    } finally {
+      connection.stop();
+    }
+    expect(interrupt).not.toHaveBeenCalled();
+  });
+
   it("uses the browser-created oai-events channel after the peer connects", async () => {
     const { connection, callbacks } = makeConnection();
     await connection.start();
