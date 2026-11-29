@@ -354,6 +354,17 @@
   min-block-size: 3.25rem;
 }
 
+.kv-voice-caption-slot:empty {
+  display: none;
+}
+
+.kv-voice-panel:has(> .kv-voice-panel-status + .kv-voice-caption-slot:empty + .kv-voice-panel-controls) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .kv-voice-caption-slot {
   block-size: 4.5em;
   scrollbar-width: thin;
