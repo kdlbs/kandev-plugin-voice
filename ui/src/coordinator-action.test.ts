@@ -36,7 +36,7 @@ it("renders a plugin-owned voice panel with captions until the conversation ends
   vi.stubGlobal("RTCPeerConnection", class {});
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
   const view = render(createElement(CoordinatorVoiceAction, {
-    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+    coordinator: { ask: vi.fn() }, scope: { taskId: "task", sessionId: "session" }, disabled: false, touch: false, voice: "marin",
   }));
   try {
     fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
@@ -64,7 +64,7 @@ it("keeps the caption footprint and only animates newly appended caption text af
   vi.stubGlobal("RTCPeerConnection", class {});
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
   const view = render(createElement(CoordinatorVoiceAction, {
-    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+    coordinator: { ask: vi.fn() }, scope: { taskId: "task", sessionId: "session" }, disabled: false, touch: false, voice: "marin",
   }));
   try {
     fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
@@ -98,7 +98,7 @@ it("offers a microphone gesture and retains the retryable error after capture fa
   vi.stubGlobal("RTCPeerConnection", class {});
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
   const view = render(createElement(CoordinatorVoiceAction, {
-    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+    coordinator: { ask: vi.fn() }, scope: { taskId: "task", sessionId: "session" }, disabled: false, touch: false, voice: "marin",
   }));
   try {
     fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
@@ -134,7 +134,7 @@ it("forwards native actions without interrupting the agent when voice stops", as
     getActivity: vi.fn(() => activity),
     interrupt: vi.fn(async () => ({ status: "cancelled" as const })),
   };
-  const props = { coordinator: conversation, disabled: false, touch: false, voice: "marin" } as const;
+  const props = { coordinator: conversation, scope: { taskId: "task", sessionId: "session" }, disabled: false, touch: false, voice: "marin" } as const;
   const view = render(createElement(CoordinatorVoiceAction, props));
   try {
     fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
@@ -161,7 +161,7 @@ it("controls microphone mute in the plugin panel and resets it between conversat
   vi.stubGlobal("RTCPeerConnection", class {});
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
   const view = render(createElement(CoordinatorVoiceAction, {
-    coordinator: { ask: vi.fn() }, disabled: false, touch: false, voice: "marin",
+    coordinator: { ask: vi.fn() }, scope: { taskId: "task", sessionId: "session" }, disabled: false, touch: false, voice: "marin",
   }));
   try {
     fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
@@ -192,7 +192,7 @@ it("prevents a second control from opening a concurrent connection", () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
   const coordinator = { coordinatorId: "test", workspaceId: "test", ask: vi.fn() };
-  const props = { coordinator, disabled: false, touch: false, voice: "marin" as const };
+  const props = { coordinator, scope: { taskId: "task", sessionId: "session" }, disabled: false, touch: false, voice: "marin" as const };
   const first = render(createElement(CoordinatorVoiceAction, props));
   const second = render(createElement(CoordinatorVoiceAction, props));
   try {

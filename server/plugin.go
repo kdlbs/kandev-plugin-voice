@@ -39,9 +39,6 @@ var _ pluginsdk.Plugin = (*voicePlugin)(nil)
 
 // HandleWebhook serves the authenticated webhooks declared in the manifest.
 func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookRequest) (*pluginsdk.WebhookResponse, error) {
-	if req.WebhookKey == coordinatorSDPWebhook {
-		return p.handleCoordinatorSDP(ctx, req), nil
-	}
 	if req.WebhookKey != "transcribe" {
 		return jsonError(http.StatusNotFound, "unknown webhook"), nil
 	}

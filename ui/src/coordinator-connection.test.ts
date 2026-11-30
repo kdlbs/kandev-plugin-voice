@@ -58,7 +58,7 @@ function makeConnection(
   const audio = document.createElement("audio");
   const pause = vi.spyOn(audio, "pause").mockImplementation(() => {});
   const play = vi.spyOn(audio, "play").mockResolvedValue(undefined);
-  const connection = new CoordinatorVoiceConnection(audio, callbacks, "coral", model);
+  const connection = new CoordinatorVoiceConnection(audio, callbacks, { taskId: "task", sessionId: "session" }, "coral", model);
   return { connection, callbacks, pause, play, audio };
 }
 
@@ -172,9 +172,9 @@ describe("OpenAI Realtime WebRTC connection", () => {
     const starting = connection.start();
     await vi.waitFor(() => expect(fakeHost.fetchMock).toHaveBeenCalledOnce());
     const [url, request] = fakeHost.fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("webhooks/coordinator-sdp");
-    expect(request.body).toBe("v=0\r\n");
-    expect(request.headers).toEqual({ "Content-Type": "application/sdp" });
+    expect(url).toBe("actions/voice.signal");
+    expect(JSON.parse(String(request.body))).toEqual({ taskId: "task", sessionId: "session", body: { sdp: "v=0\r\n" } });
+    expect(request.headers).toEqual({ "Content-Type": "application/json" });
     connection.stop();
     expect(request.signal?.aborted).toBe(true);
     resolve(new Response("v=0\n"));
@@ -188,8 +188,8 @@ describe("OpenAI Realtime WebRTC connection", () => {
     try {
       await connection.start();
       expect(fakeHost.fetchMock).toHaveBeenCalledExactlyOnceWith(
-        "webhooks/coordinator-sdp?model=gpt-realtime-2.1",
-        expect.objectContaining({ method: "POST", body: "v=0\r\n" }),
+        "actions/voice.signal",
+        expect.objectContaining({ method: "POST", body: JSON.stringify({ taskId: "task", sessionId: "session", body: { sdp: "v=0\r\n", model: "gpt-realtime-2.1" } }) }),
       );
     } finally {
       connection.stop();

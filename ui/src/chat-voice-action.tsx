@@ -16,6 +16,7 @@ function renderVoice(props: Props, actions: NativeVoiceActions) {
   return (
     <CoordinatorVoiceAction
       coordinator={actions}
+      scope={{ taskId: props.taskId, sessionId: props.sessionId }}
       disabled={props.disabled}
       touch={props.touch}
       voice={props.settings.coordinatorVoice}

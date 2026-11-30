@@ -112,6 +112,7 @@ export class CoordinatorVoiceConnection {
   constructor(
     private readonly audio: HTMLAudioElement,
     private readonly callbacks: Callbacks,
+    private readonly scope: { taskId: string; sessionId: string },
     private readonly voice: RealtimeVoice,
     private readonly model: RealtimeModel = "default",
   ) {}
@@ -276,13 +277,10 @@ export class CoordinatorVoiceConnection {
 
       errorMessage = "coordinatorVoiceRelayUnreachable";
       this.setState("signaling", 25_000, "coordinatorVoiceSignalingTimedOut");
-      const path = this.model === "default"
-        ? "webhooks/coordinator-sdp"
-        : `webhooks/coordinator-sdp?${new URLSearchParams({ model: this.model })}`;
-      const answer = await host().api.fetch(path, {
+      const answer = await host().api.fetch("actions/voice.signal", {
         method: "POST",
-        headers: { "Content-Type": "application/sdp" },
-        body: sdpOffer,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...this.scope, body: { sdp: sdpOffer, model: this.model === "default" ? undefined : this.model } }),
         signal: this.signal,
       });
       if (this.signal.aborted) return;

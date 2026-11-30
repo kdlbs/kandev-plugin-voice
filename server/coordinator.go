@@ -10,7 +10,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
-	"net/url"
 	"strings"
 	"time"
 
@@ -18,37 +17,36 @@ import (
 )
 
 const (
-	coordinatorSDPWebhook = "coordinator-sdp"
-	coordinatorEndpoint   = "https://api.openai.com/v1/realtime/calls"
-	defaultRealtimeModel  = "gpt-realtime-2.1-mini"
-	sdpMediaType          = "application/sdp"
-	maxSDPBytes           = 64 << 10
+	coordinatorEndpoint  = "https://api.openai.com/v1/realtime/calls"
+	defaultRealtimeModel = "gpt-realtime-2.1-mini"
+	sdpMediaType         = "application/sdp"
+	maxSDPBytes          = 64 << 10
 )
 
-// Only the SDP exchange crosses the plugin webhook. The browser sends audio
+// Only the SDP exchange crosses the verified plugin action. The browser sends audio
 // and session events directly over the resulting WebRTC connection.
-func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, req *pluginsdk.WebhookRequest) *pluginsdk.WebhookResponse {
-	if !strings.EqualFold(req.Method, http.MethodPost) {
-		return jsonError(http.StatusMethodNotAllowed, "voice signaling accepts POST")
+func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, raw []byte) *pluginsdk.PluginActionResponse {
+	var offer struct {
+		SDP   string `json:"sdp"`
+		Model string `json:"model"`
 	}
-	mediaType, _, err := mime.ParseMediaType(headerValue(req.Headers, "Content-Type"))
-	if err != nil || mediaType != sdpMediaType {
-		return jsonError(http.StatusUnsupportedMediaType, "expected application/sdp")
+	if json.Unmarshal(raw, &offer) != nil {
+		return voiceActionResponse(http.StatusBadRequest, "invalid-offer")
 	}
-	if len(req.Body) > maxSDPBytes {
-		return jsonError(http.StatusRequestEntityTooLarge, "SDP offer is too large")
+	if len(offer.SDP) > maxSDPBytes {
+		return voiceActionResponse(http.StatusRequestEntityTooLarge, "SDP offer is too large")
 	}
-	if !hasSDPVersion(req.Body) {
-		return jsonError(http.StatusBadRequest, "invalid SDP offer")
+	if !hasSDPVersion([]byte(offer.SDP)) {
+		return voiceActionResponse(http.StatusBadRequest, "invalid SDP offer")
 	}
 
 	host := p.Host()
 	if host == nil {
-		return jsonError(http.StatusServiceUnavailable, "could not read Voice Mode settings")
+		return voiceActionResponse(http.StatusServiceUnavailable, "could not read Voice Mode settings")
 	}
 	config, err := host.GetConfig(ctx)
 	if err != nil {
-		return jsonError(http.StatusServiceUnavailable, "could not read Voice Mode settings")
+		return voiceActionResponse(http.StatusServiceUnavailable, "could not read Voice Mode settings")
 	}
 	key := modeAPIKey(config, "openai_realtime_api_key")
 	if key == "" {
@@ -56,15 +54,15 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, req *pluginsdk.W
 			"Configure the OpenAI Realtime API key in Voice Mode settings.")
 	}
 
-	model, modelStatus := realtimeModel(req.Query, config["openai_realtime_model"])
+	model, modelStatus := realtimeModel(offer.Model, config["openai_realtime_model"])
 	if modelStatus != http.StatusOK {
 		return coordinatorSignalError(modelStatus, "openai_model_invalid",
 			"Choose a supported OpenAI Realtime model.")
 	}
 
-	body, contentType, err := buildCoordinatorCall(req.Body, model)
+	body, contentType, err := buildCoordinatorCall([]byte(offer.SDP), model)
 	if err != nil {
-		return jsonError(http.StatusInternalServerError, "could not prepare voice signaling")
+		return voiceActionResponse(http.StatusInternalServerError, "could not prepare voice signaling")
 	}
 	client := http.Client{Timeout: 20 * time.Second}
 	if p.httpClient != nil {
@@ -76,7 +74,7 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, req *pluginsdk.W
 
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, coordinatorEndpoint, body)
 	if err != nil {
-		return jsonError(http.StatusInternalServerError, "could not prepare voice signaling")
+		return voiceActionResponse(http.StatusInternalServerError, "could not prepare voice signaling")
 	}
 	upstream.Header.Set("Content-Type", contentType)
 	upstream.Header.Set("Accept", sdpMediaType)
@@ -96,7 +94,7 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, req *pluginsdk.W
 		return coordinatorSignalError(http.StatusBadGateway, "openai_unavailable",
 			"OpenAI returned an invalid SDP answer.")
 	}
-	return &pluginsdk.WebhookResponse{
+	return &pluginsdk.PluginActionResponse{
 		Status: http.StatusOK,
 		Headers: map[string]string{
 			"Content-Type":  sdpMediaType,
@@ -106,7 +104,7 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, req *pluginsdk.W
 	}
 }
 
-func coordinatorUpstreamError(resp *http.Response) *pluginsdk.WebhookResponse {
+func coordinatorUpstreamError(resp *http.Response) *pluginsdk.PluginActionResponse {
 	var details struct {
 		Error struct {
 			Code  string `json:"code"`
@@ -137,10 +135,10 @@ func coordinatorUpstreamError(resp *http.Response) *pluginsdk.WebhookResponse {
 	return coordinatorSignalError(http.StatusBadGateway, code, message)
 }
 
-func coordinatorSignalError(status int, code, message string) *pluginsdk.WebhookResponse {
+func coordinatorSignalError(status int, code, message string) *pluginsdk.PluginActionResponse {
 	body, _ := json.Marshal(map[string]string{"code": code, "error": message})
-	return &pluginsdk.WebhookResponse{
-		Status: int32(status),
+	return &pluginsdk.PluginActionResponse{
+		Status: status,
 		Headers: map[string]string{
 			"Content-Type":  "application/json",
 			"Cache-Control": "no-store",
@@ -149,12 +147,8 @@ func coordinatorSignalError(status int, code, message string) *pluginsdk.Webhook
 	}
 }
 
-func realtimeModel(query string, configured any) (string, int) {
-	params, err := url.ParseQuery(query)
-	if err != nil || len(params["model"]) > 1 {
-		return "", http.StatusBadRequest
-	}
-	if requested := params.Get("model"); requested != "" {
+func realtimeModel(requested string, configured any) (string, int) {
+	if requested != "" {
 		if !supportsRealtimeModel(requested) {
 			return "", http.StatusBadRequest
 		}

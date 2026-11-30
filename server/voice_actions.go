@@ -78,6 +78,8 @@ func (p *voicePlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		return voiceActionResponse(http.StatusBadRequest, "unavailable"), nil
 	}
 	switch req.ActionKey {
+	case "voice.signal":
+		return p.handleCoordinatorSDP(ctx, req.Body), nil
 	case "voice.send":
 		return p.sendVoiceRequest(ctx, req), nil
 	case "voice.reply":

@@ -48,12 +48,14 @@ function updateCaption(previous: Caption, text: string): Caption {
 
 export function CoordinatorVoiceAction({
   coordinator,
+  scope,
   disabled,
   touch,
   voice,
   model,
 }: {
   coordinator: NativeVoiceActions;
+  scope: { taskId: string; sessionId: string };
   disabled: boolean;
   touch: boolean;
   voice: RealtimeVoice;
@@ -130,7 +132,7 @@ export function CoordinatorVoiceAction({
       },
       onError: setError,
       onCaption: (text) => setCaption((previous) => updateCaption(previous, text)),
-    }, voice, model);
+    }, scope, voice, model);
     if (!claimVoiceSession(connection)) return;
     active.current = connection;
     void connection.start();

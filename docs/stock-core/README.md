@@ -34,4 +34,4 @@ The five original cases pass. The minimal-toolbar case fails because the slot re
 
 **If voice should support ordinary non-admin users or remove prompt IDs:** extend user-scoped message admission to return a message or turn receipt the caller can read. A plugin could then correlate completion without editing the prompt text. This is a separate decision from rendering the coordinator launcher.
 
-The reference preview remains available for comparing rich per-turn tool activity and native interruption. The plugin detects the optional host interruption capability at runtime. The test instance on port 24443 now includes that small host extension. The unmodified baseline described above remains the comparison point.
+The plugin detects the optional host interruption capability at runtime. Interruption was verified on a separate build with that host extension.

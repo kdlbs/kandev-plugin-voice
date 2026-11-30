@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -52,12 +55,7 @@ func TestCoordinatorSDPRelaysOfferAndAnswer(t *testing.T) {
 	})}}
 	p.SetHost(newFakeHost(map[string]any{"openai_api_key": " openai-test-key ", "openai_base_url": "https://whisper.example.net/transcribe", "openai_model": "whisper-1"}))
 
-	resp, err := p.HandleWebhook(context.Background(), &pluginsdk.WebhookRequest{
-		WebhookKey: "coordinator-sdp", Method: http.MethodPost,
-		Headers: map[string]string{"content-type": "application/sdp"},
-		Body:    []byte(offer),
-	})
-
+	resp, err := p.HandleAction(context.Background(), coordinatorOfferRequest(offer, ""))
 	require.NoError(t, err)
 	require.EqualValues(t, http.StatusOK, resp.Status)
 	require.Equal(t, "application/sdp", resp.Headers["Content-Type"])
@@ -66,14 +64,12 @@ func TestCoordinatorSDPRelaysOfferAndAnswer(t *testing.T) {
 
 func TestCoordinatorSDPRejectsInvalidOfferAndConfiguration(t *testing.T) {
 	for _, tc := range []struct {
-		name, method, contentType, offer, key string
-		status                                int
+		name, offer, key string
+		status           int
 	}{
-		{"method", http.MethodGet, "application/sdp", "v=0\n", "key", http.StatusMethodNotAllowed},
-		{"content type", http.MethodPost, "application/json", "v=0\n", "key", http.StatusUnsupportedMediaType},
-		{"malformed", http.MethodPost, "application/sdp", "{}", "key", http.StatusBadRequest},
-		{"oversize", http.MethodPost, "application/sdp", "v=0\n" + strings.Repeat("x", 64<<10), "key", http.StatusRequestEntityTooLarge},
-		{"missing key", http.MethodPost, "application/sdp", "v=0\n", "   ", http.StatusServiceUnavailable},
+		{"malformed", "{}", "key", http.StatusBadRequest},
+		{"oversize", "v=0\n" + strings.Repeat("x", 64<<10), "key", http.StatusRequestEntityTooLarge},
+		{"missing key", "v=0\n", " ", http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &voicePlugin{httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -81,10 +77,7 @@ func TestCoordinatorSDPRejectsInvalidOfferAndConfiguration(t *testing.T) {
 				return nil, nil
 			})}}
 			p.SetHost(newFakeHost(map[string]any{"openai_api_key": tc.key}))
-			resp, err := p.HandleWebhook(context.Background(), &pluginsdk.WebhookRequest{
-				WebhookKey: "coordinator-sdp", Method: tc.method,
-				Headers: map[string]string{"Content-Type": tc.contentType}, Body: []byte(tc.offer),
-			})
+			resp, err := p.HandleAction(context.Background(), coordinatorOfferRequest(tc.offer, ""))
 			require.NoError(t, err)
 			require.EqualValues(t, tc.status, resp.Status)
 		})
@@ -96,7 +89,7 @@ func TestCoordinatorSDPSelectsModelWithItsOwnCredential(t *testing.T) {
 		name, query, model string
 	}{
 		{"installation default", "", "gpt-realtime-2.1"},
-		{"user choice", "model=gpt-realtime-2.1-mini", "gpt-realtime-2.1-mini"},
+		{"user choice", "gpt-realtime-2.1-mini", "gpt-realtime-2.1-mini"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &voicePlugin{httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -113,9 +106,8 @@ func TestCoordinatorSDPSelectsModelWithItsOwnCredential(t *testing.T) {
 				"openai_base_url":              "https://whisper.example.net/transcribe",
 				"openai_realtime_model":        "gpt-realtime-2.1",
 			}))
-			request := coordinatorOfferRequest()
-			request.Query = tc.query
-			resp, err := p.HandleWebhook(context.Background(), request)
+			request := coordinatorOfferRequest("v=0\n", tc.query)
+			resp, err := p.HandleAction(context.Background(), request)
 			require.NoError(t, err)
 			require.EqualValues(t, http.StatusOK, resp.Status)
 		})
@@ -128,9 +120,7 @@ func TestCoordinatorSDPRejectsUnsupportedModelWithoutCallingOpenAI(t *testing.T)
 		status             int
 	}{
 		{"operator configuration", "", "gpt-unknown", http.StatusServiceUnavailable},
-		{"user choice", "model=gpt-unknown", "gpt-realtime-2.1-mini", http.StatusBadRequest},
-		{"ambiguous model choice", "model=gpt-realtime-2.1&model=gpt-realtime-2.1-mini", "", http.StatusBadRequest},
-		{"malformed query", "model=%0z", "", http.StatusBadRequest},
+		{"user choice", "gpt-unknown", "gpt-realtime-2.1-mini", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &voicePlugin{httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -141,12 +131,11 @@ func TestCoordinatorSDPRejectsUnsupportedModelWithoutCallingOpenAI(t *testing.T)
 				"openai_realtime_api_key": "realtime-key",
 				"openai_realtime_model":   tc.model,
 			}))
-			request := coordinatorOfferRequest()
-			request.Query = tc.query
-			resp, err := p.HandleWebhook(context.Background(), request)
+			request := coordinatorOfferRequest("v=0\n", tc.query)
+			resp, err := p.HandleAction(context.Background(), request)
 			require.NoError(t, err)
 			require.EqualValues(t, tc.status, resp.Status)
-			require.Equal(t, "openai_model_invalid", decodeBody(t, resp)["code"])
+			require.Equal(t, "openai_model_invalid", actionCode(t, resp))
 		})
 	}
 }
@@ -172,10 +161,10 @@ func TestCoordinatorSDPClassifiesProviderFailureWithoutLeakingDetails(t *testing
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"upstream details","code":"` + tc.detail + `"}}`))}, nil
 			})}}
 			p.SetHost(newFakeHost(map[string]any{"openai_api_key": "key"}))
-			resp, err := p.HandleWebhook(context.Background(), coordinatorOfferRequest())
+			resp, err := p.HandleAction(context.Background(), coordinatorOfferRequest("v=0\n", ""))
 			require.NoError(t, err)
 			require.EqualValues(t, http.StatusBadGateway, resp.Status)
-			require.Equal(t, tc.code, decodeBody(t, resp)["code"])
+			require.Equal(t, tc.code, actionCode(t, resp))
 			require.NotContains(t, string(resp.Body), "upstream details")
 		})
 	}
@@ -184,10 +173,10 @@ func TestCoordinatorSDPClassifiesProviderFailureWithoutLeakingDetails(t *testing
 func TestCoordinatorSDPClassifiesMissingKey(t *testing.T) {
 	p := &voicePlugin{}
 	p.SetHost(newFakeHost(map[string]any{"openai_transcription_api_key": "transcription-key"}))
-	resp, err := p.HandleWebhook(context.Background(), coordinatorOfferRequest())
+	resp, err := p.HandleAction(context.Background(), coordinatorOfferRequest("v=0\n", ""))
 	require.NoError(t, err)
 	require.EqualValues(t, http.StatusServiceUnavailable, resp.Status)
-	require.Equal(t, "openai_key_missing", decodeBody(t, resp)["code"])
+	require.Equal(t, "openai_key_missing", actionCode(t, resp))
 }
 
 func TestCoordinatorSDPClassifiesUnknownConnectionFailure(t *testing.T) {
@@ -195,16 +184,44 @@ func TestCoordinatorSDPClassifiesUnknownConnectionFailure(t *testing.T) {
 		return nil, io.ErrUnexpectedEOF
 	})}}
 	p.SetHost(newFakeHost(map[string]any{"openai_api_key": "key"}))
-	resp, err := p.HandleWebhook(context.Background(), coordinatorOfferRequest())
+	resp, err := p.HandleAction(context.Background(), coordinatorOfferRequest("v=0\n", ""))
 	require.NoError(t, err)
 	require.EqualValues(t, http.StatusBadGateway, resp.Status)
-	require.Equal(t, "openai_unavailable", decodeBody(t, resp)["code"])
+	require.Equal(t, "openai_unavailable", actionCode(t, resp))
 	require.NotContains(t, string(resp.Body), io.ErrUnexpectedEOF.Error())
 }
 
-func coordinatorOfferRequest() *pluginsdk.WebhookRequest {
-	return &pluginsdk.WebhookRequest{
-		WebhookKey: "coordinator-sdp", Method: http.MethodPost,
-		Headers: map[string]string{"Content-Type": "application/sdp"}, Body: []byte("v=0\n"),
+func actionCode(t *testing.T, resp *pluginsdk.PluginActionResponse) string {
+	var fields map[string]string
+	require.NoError(t, json.Unmarshal(resp.Body, &fields))
+	return fields["code"]
+}
+
+func coordinatorOfferRequest(sdp, model string) *pluginsdk.PluginActionRequest {
+	body, _ := json.Marshal(map[string]string{"sdp": sdp, "model": model})
+	return &pluginsdk.PluginActionRequest{ActionKey: "voice.signal", Context: pluginsdk.VerifiedActionContext{ActorID: "actor", WorkspaceID: "workspace", TaskID: "task", SessionID: "session"}, Body: body}
+}
+
+func TestRealtimeSignalingRequiresVerifiedAction(t *testing.T) {
+	p := &voicePlugin{}
+	response, err := p.HandleWebhook(context.Background(), &pluginsdk.WebhookRequest{WebhookKey: "coordinator-sdp"})
+	require.NoError(t, err)
+	require.EqualValues(t, http.StatusNotFound, response.Status)
+}
+
+func TestRealtimeSignalingAccess(t *testing.T) {
+	var manifest struct {
+		Actions []struct{ Key, Scope, Access string }
 	}
+	data, err := os.ReadFile("../manifest.yaml")
+	require.NoError(t, err)
+	require.NoError(t, yaml.Unmarshal(data, &manifest))
+	for _, action := range manifest.Actions {
+		if action.Key == "voice.signal" {
+			require.Equal(t, "admin", action.Access)
+			require.Equal(t, "task", action.Scope)
+			return
+		}
+	}
+	t.Fatal("missing signaling action")
 }

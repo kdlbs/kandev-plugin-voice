@@ -33,6 +33,10 @@ capabilities:
 # Stock task actions validate task/session visibility. Requiring an instance
 # admin keeps voice writes from widening ordinary users' prompt permissions.
 actions:
+  - key: "voice.signal"
+    scope: "task"
+    access: "admin"
+    max_body_bytes: 131072
   - key: "voice.send"
     scope: "task"
     access: "admin"
@@ -58,11 +62,6 @@ webhooks:
     # to uncompressed WAV on some browsers. 16 MiB is the host ceiling and
     # still below OpenAI's own 25 MB request limit.
     max_body_bytes: 16777216
-  - key: "coordinator-sdp"
-    description: "Exchanges WebRTC SDP for a voice conversation using the operator's OpenAI key."
-    method: "POST"
-    access: "authenticated"
-    max_body_bytes: 65536
 
 ui:
   bundle: "/ui/bundle.js"
