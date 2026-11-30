@@ -23,6 +23,14 @@ export type VoiceEngine = "auto" | "webSpeech" | "whisperWeb" | "whisperServer";
 export type VoiceActivationMode = "hold" | "toggle";
 export type WhisperWebModelSize = "tiny" | "base" | "small";
 
+export const REALTIME_VOICES = [
+  "alloy", "ash", "ballad", "cedar", "coral", "echo", "marin", "sage", "shimmer", "verse",
+] as const;
+export type RealtimeVoice = (typeof REALTIME_VOICES)[number];
+
+export const REALTIME_MODELS = ["default", "gpt-realtime-2.1-mini", "gpt-realtime-2.1"] as const;
+export type RealtimeModel = (typeof REALTIME_MODELS)[number];
+
 export type VoiceSettings = {
   enabled: boolean;
   engine: VoiceEngine;
@@ -31,6 +39,8 @@ export type VoiceSettings = {
   mode: VoiceActivationMode;
   autoSend: boolean;
   whisperWebModel: WhisperWebModelSize;
+  coordinatorVoice: RealtimeVoice;
+  realtimeModel: RealtimeModel;
 };
 
 export const DEFAULT_SETTINGS: VoiceSettings = {
@@ -40,14 +50,16 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
   mode: "toggle",
   autoSend: false,
   whisperWebModel: "base",
+  coordinatorVoice: "marin",
+  realtimeModel: "default",
 };
 
 const ENGINES: VoiceEngine[] = ["auto", "webSpeech", "whisperWeb", "whisperServer"];
 const MODES: VoiceActivationMode[] = ["hold", "toggle"];
 const MODEL_SIZES: WhisperWebModelSize[] = ["tiny", "base", "small"];
 
-function pick<T extends string>(value: unknown, allowed: T[], fallback: T): T {
-  return typeof value === "string" && (allowed as string[]).includes(value) ? (value as T) : fallback;
+function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 }
 
 /**
@@ -68,6 +80,8 @@ export function normalizeSettings(raw: unknown): VoiceSettings {
     mode: pick(value.mode, MODES, DEFAULT_SETTINGS.mode),
     autoSend: typeof value.autoSend === "boolean" ? value.autoSend : DEFAULT_SETTINGS.autoSend,
     whisperWebModel: pick(value.whisperWebModel, MODEL_SIZES, DEFAULT_SETTINGS.whisperWebModel),
+    coordinatorVoice: pick(value.coordinatorVoice, REALTIME_VOICES, DEFAULT_SETTINGS.coordinatorVoice),
+    realtimeModel: pick(value.realtimeModel, REALTIME_MODELS, DEFAULT_SETTINGS.realtimeModel),
   };
 }
 

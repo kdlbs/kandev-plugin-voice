@@ -1,13 +1,13 @@
 # Voice Mode for kandev — dictate a prompt into any native composer.
 #
 # The plugin has two halves. The UI bundle owns capture, engine selection and
-# the per-user preferences; the Go backend exists only to relay audio to
-# OpenAI with the operator's key, so that key never reaches the browser.
+# the per-user preferences; the Go backend keeps provider keys for
+# transcription and voice conversation signaling.
 id: "kandev-plugin-voice"
 api_version: 1
 version: "0.2.0"
 display_name: "Voice Mode"
-description: "Dictate prompts into any kandev composer. Speak with the browser's own recognizer, a private in-browser Whisper model, or the server-side OpenAI relay."
+description: "Dictate into Kandev composers or talk with agents through OpenAI Realtime."
 author: "kandev"
 categories: ["tools"]
 repo_url: "https://github.com/kdlbs/kandev-plugin-voice"
@@ -25,12 +25,30 @@ runtime:
     darwin-arm64: "server/plugin-darwin-arm64"
     windows-amd64: "server/plugin-windows-amd64.exe"
 
-# user_state backs the per-user Voice Mode preferences (engine, language,
-# model size, auto-send) through host.storage. No events, no kandev data
-# reads, no writes: dictation only ever touches the composer the user is
-# already typing into.
 capabilities:
   user_state: true
+  api_read: ["messages", "sessions"]
+  api_write: ["messages"]
+
+# Stock task actions validate task/session visibility. Requiring an instance
+# admin keeps voice writes from widening ordinary users' prompt permissions.
+actions:
+  - key: "voice.signal"
+    scope: "task"
+    access: "admin"
+    max_body_bytes: 131072
+  - key: "voice.send"
+    scope: "task"
+    access: "admin"
+    max_body_bytes: 16384
+  - key: "voice.reply"
+    scope: "task"
+    access: "admin"
+    max_body_bytes: 1024
+  - key: "voice.activity"
+    scope: "task"
+    access: "admin"
+    max_body_bytes: 1024
 
 webhooks:
   - key: "transcribe"
@@ -64,15 +82,37 @@ config_schema:
   properties:
     openai_api_key:
       type: string
-      title: "OpenAI API key"
-      description: "Enables the \"Server Whisper\" engine for everyone on this kandev install. Leave empty to offer only the two browser engines, which send no audio to your server. Billed to this key per minute of audio."
+      title: "Shared API key"
+      description: "Fallback for either mode when its dedicated key is empty. Previously saved keys keep working."
+      x-kandev-section: "OpenAI · Shared credentials"
+      secret: true
+    openai_transcription_api_key:
+      type: string
+      title: "Transcription API key"
+      description: "Credential sent to the server dictation endpoint. Empty uses the shared key."
+      x-kandev-section: "OpenAI · Transcription"
       secret: true
     openai_model:
       type: string
-      title: "Transcription model"
-      description: "OpenAI transcription model used by the Server Whisper engine. Empty uses whisper-1."
+      title: "Server dictation model"
+      description: "Transcription model for the Server transcription dictation engine. Empty uses whisper-1."
+      x-kandev-section: "OpenAI · Transcription"
       default: "whisper-1"
     openai_base_url:
       type: string
-      title: "OpenAI-compatible endpoint"
-      description: "Full URL of an OpenAI-compatible transcription endpoint, for self-hosted Whisper or a proxy. Empty uses https://api.openai.com/v1/audio/transcriptions."
+      title: "Server dictation endpoint"
+      description: "Full URL of an OpenAI-compatible transcription endpoint for server dictation. Empty uses https://api.openai.com/v1/audio/transcriptions."
+      x-kandev-section: "OpenAI · Transcription"
+    openai_realtime_api_key:
+      type: string
+      title: "Realtime API key"
+      description: "Credential sent to OpenAI for voice conversations. Empty uses the shared key."
+      x-kandev-section: "OpenAI · Voice mode"
+      secret: true
+    openai_realtime_model:
+      type: string
+      title: "Default Realtime model"
+      description: "Used when a user selects Installation default for voice conversations."
+      x-kandev-section: "OpenAI · Voice mode"
+      enum: ["gpt-realtime-2.1-mini", "gpt-realtime-2.1"]
+      default: "gpt-realtime-2.1-mini"

@@ -163,3 +163,245 @@
 .kv-cursor-pointer {
   cursor: pointer;
 }
+
+.kv-coordinator-action {
+  position: relative;
+}
+
+.kv-voice-anchor {
+  position: relative;
+}
+
+.kv-voice-panel-inline {
+  position: absolute;
+  z-index: 10;
+  inset-block-end: calc(100% + 0.5rem);
+  inset-inline-end: 0;
+}
+
+.kv-voice-popover,
+.kv-voice-panel-inline {
+  width: min(22rem, 85vw);
+}
+
+.kv-voice-popover {
+  padding: 0;
+}
+
+.kv-voice-panel {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 0.5rem);
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+
+.kv-voice-popover .kv-voice-panel {
+  border: 0;
+}
+
+.kv-voice-panel-status,
+.kv-voice-panel-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.kv-voice-panel-status p,
+.kv-voice-panel-caption {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.kv-voice-panel-status p {
+  font-weight: 600;
+}
+
+.kv-voice-panel-icon {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 2rem;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.kv-voice-panel-icon[data-state="listening"][data-muted="false"] {
+  color: var(--destructive);
+}
+
+.kv-voice-panel-caption {
+  max-block-size: 7.5rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+}
+
+.kv-voice-panel-controls {
+  flex-wrap: wrap;
+}
+
+.kv-conversation-audio {
+  display: none;
+}
+
+.kv-settings-section {
+  display: grid;
+  gap: 1rem;
+  padding-block-start: 1.25rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.kv-settings-heading h3,
+.kv-settings-provider h4 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.kv-settings-heading p {
+  margin: 0.25rem 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.kv-settings-provider {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 0.5rem);
+}
+
+.kv-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem 1.25rem;
+  align-items: start;
+}
+
+.kv-settings-select {
+  width: 100%;
+}
+
+.kv-voice-panel[data-established="true"] .kv-voice-panel-icon {
+  --kv-orb-color: oklch(0.66 0.15 267);
+  position: relative;
+  isolation: isolate;
+  flex-basis: 3.25rem;
+  width: 3.25rem;
+  height: 3.25rem;
+  background: radial-gradient(ellipse, color-mix(in oklab, var(--kv-orb-color) 23%, var(--popover)) 6%, var(--popover) 72%);
+  color: var(--kv-orb-color);
+}
+
+.kv-voice-panel[data-established="true"] .kv-voice-panel-icon[data-state="listening"][data-muted="false"] {
+  --kv-orb-color: oklch(0.65 0.15 164);
+}
+
+.kv-voice-panel[data-established="true"] .kv-voice-panel-icon[data-state="speaking"] {
+  --kv-orb-color: oklch(0.65 0.19 302);
+}
+
+.kv-voice-panel[data-established="true"] .kv-voice-panel-icon[data-state="listening"][data-muted="true"],
+.kv-voice-panel[data-established="true"] .kv-voice-panel-icon[data-state="playback-blocked"] {
+  --kv-orb-color: var(--muted-foreground);
+}
+
+.kv-voice-orb {
+  position: relative;
+  width: 2.75rem;
+  height: 2.75rem;
+  perspective: 7rem;
+}
+
+.kv-voice-orb::before {
+  position: absolute;
+  content: "";
+  inset: 15%;
+  border-radius: 50%;
+  box-shadow: 0 0 0.65rem color-mix(in oklab, currentColor 40%, transparent);
+  background: radial-gradient(circle at 37% 28%, color-mix(in oklab, currentColor 44%, transparent), transparent 70%);
+}
+
+.kv-voice-orb > span {
+  --filament-angle: 0deg;
+  --filament-tilt: 58deg;
+  position: absolute;
+  inset: 7%;
+  border: 1px solid currentColor;
+  border-inline-start-color: transparent;
+  border-radius: 50%;
+  opacity: 0.8;
+  transform: rotateZ(var(--filament-angle)) rotateX(var(--filament-tilt));
+  box-shadow: 0 0 0.25rem color-mix(in oklab, currentColor 40%, transparent);
+}
+
+.kv-voice-orb > span:nth-child(2) { --filament-angle: 35deg; --filament-tilt: 68deg; }
+.kv-voice-orb > span:nth-child(3) { --filament-angle: 70deg; --filament-tilt: 49deg; }
+.kv-voice-orb > span:nth-child(4) { --filament-angle: 105deg; --filament-tilt: 62deg; }
+.kv-voice-orb > span:nth-child(5) { --filament-angle: 145deg; --filament-tilt: 72deg; }
+
+.kv-voice-panel-status {
+  min-block-size: 3.25rem;
+}
+
+.kv-voice-caption-slot:empty {
+  display: none;
+}
+
+.kv-voice-panel:has(> .kv-voice-panel-status + .kv-voice-caption-slot:empty + .kv-voice-panel-controls) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kv-voice-caption-slot {
+  block-size: 4.5em;
+  scrollbar-width: thin;
+}
+
+.kv-voice-panel-controls [data-testid="voice-plugin-mute"] {
+  min-inline-size: 5.75rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kv-voice-panel-icon[data-state="listening"][data-muted="false"] .kv-voice-orb > span {
+    animation: kv-voice-filament 5s cubic-bezier(0.2, 0, 0, 1) infinite alternate;
+  }
+  .kv-voice-panel-icon[data-state="speaking"] .kv-voice-orb > span {
+    animation: kv-voice-filament 2s cubic-bezier(0.2, 0, 0, 1) infinite alternate;
+  }
+  .kv-voice-panel-icon:is([data-state="waiting"], [data-state="processing"], [data-state="preparing-reply"]) .kv-voice-orb {
+    animation: kv-voice-orbit 7s linear infinite;
+  }
+  .kv-voice-orb > span:nth-child(2n) { animation-delay: -650ms; }
+  .kv-voice-orb > span:nth-child(3n) { animation-delay: -1.2s; }
+  .kv-voice-caption-new {
+    position: relative;
+    animation: kv-voice-caption-in 150ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+}
+
+@keyframes kv-voice-filament {
+  from { transform: rotateZ(var(--filament-angle)) rotateX(var(--filament-tilt)); }
+  to { transform: rotateZ(calc(var(--filament-angle) + 110deg)) rotateX(calc(var(--filament-tilt) - 32deg)); }
+}
+
+@keyframes kv-voice-orbit {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes kv-voice-caption-in {
+  from { opacity: 0; inset-block-start: 0.18em; }
+  to { opacity: 1; inset-block-start: 0; }
+}

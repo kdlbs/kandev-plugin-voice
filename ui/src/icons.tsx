@@ -1,5 +1,5 @@
 /**
- * The three icons this plugin needs, inlined.
+ * The icons this plugin needs, inlined.
  *
  * Not @tabler/icons-react, even though kandev's own UI uses it: that package
  * builds every icon with `React.forwardRef(...)` at module scope, and this
@@ -42,6 +42,15 @@ export function IconMicrophone({ className }: IconProps) {
   );
 }
 
+export function IconMicrophoneOff({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M9 9v1a3 3 0 0 0 5.15 2.1M9.4 3.57A3 3 0 0 1 15 5v5" />
+      <path d="M5 10a7 7 0 0 0 12.66 4.12M19 10c0 .48-.05.95-.14 1.4M12 17v4m-4 0h8M3 3l18 18" />
+    </Svg>
+  );
+}
+
 export function IconPlayerStopFilled({ className }: IconProps) {
   return (
     <svg
@@ -61,6 +70,14 @@ export function IconLoader({ className }: IconProps) {
   return (
     <Svg className={className}>
       <path key="loader" d="M12 3a9 9 0 1 0 9 9" />
+    </Svg>
+  );
+}
+
+export function IconWaveform({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M3 12h1m3-3v6m5-12v18m5-12v6m3-3h1" />
     </Svg>
   );
 }

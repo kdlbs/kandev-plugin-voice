@@ -36,6 +36,8 @@ describe("normalizeSettings", () => {
         mode: "hold",
         autoSend: true,
         whisperWebModel: "small",
+        coordinatorVoice: "cedar",
+        realtimeModel: "gpt-realtime-2.1",
       }),
     ).toEqual({
       enabled: false,
@@ -44,6 +46,8 @@ describe("normalizeSettings", () => {
       mode: "hold",
       autoSend: true,
       whisperWebModel: "small",
+      coordinatorVoice: "cedar",
+      realtimeModel: "gpt-realtime-2.1",
     });
   });
 
@@ -55,6 +59,8 @@ describe("normalizeSettings", () => {
       language: "   ",
       enabled: "yes",
       autoSend: 1,
+      coordinatorVoice: "nova",
+      realtimeModel: "unknown",
     });
     expect(result).toEqual(DEFAULT_SETTINGS);
   });
@@ -71,6 +77,8 @@ describe("loadSettings", () => {
     const [a, b] = await Promise.all([loadSettings(), loadSettings()]);
 
     expect(a.engine).toBe("whisperWeb");
+    expect(a.coordinatorVoice).toBe("marin");
+    expect(a.realtimeModel).toBe("default");
     expect(b).toEqual(a);
     expect(host.storage.get).toHaveBeenCalledTimes(1);
   });
@@ -83,6 +91,20 @@ describe("loadSettings", () => {
 });
 
 describe("updateSettings", () => {
+  it("persists the selected coordinator voice in the per-user settings", async () => {
+    await updateSettings({ coordinatorVoice: "coral" });
+    resetSettingsStore();
+    await expect(loadSettings()).resolves.toMatchObject({ coordinatorVoice: "coral" });
+  });
+
+  it("persists an explicit OpenAI Realtime model separately from dictation", async () => {
+    await updateSettings({ engine: "webSpeech", realtimeModel: "gpt-realtime-2.1" });
+    resetSettingsStore();
+    await expect(loadSettings()).resolves.toMatchObject({
+      engine: "webSpeech", realtimeModel: "gpt-realtime-2.1",
+    });
+  });
+
   it("applies optimistically, persists, and notifies subscribers", async () => {
     const seen: boolean[] = [];
     subscribeSettings(() => seen.push(getSettings().autoSend));

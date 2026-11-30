@@ -24,23 +24,20 @@ const audioFormField = "audio"
 // plugin buffer an unbounded recording in memory.
 const maxAudioBytes = 16 << 20
 
-// voicePlugin is the backend half of Voice Mode. It owns exactly one job:
-// relaying a recording to the operator's transcription endpoint so the
-// OpenAI key stays out of the browser. It subscribes to no events, reads no
-// kandev data and writes nothing.
+// voicePlugin keeps the operator's keys server-side for transcription and
+// voice coordinator signaling.
 type voicePlugin struct {
 	pluginsdk.UnimplementedPlugin
 
-	// httpClient is nil in production (the transcriber builds its own) and
-	// injected by tests pointing at an httptest server.
+	voiceRequests voiceRequestStore
+
+	// httpClient is injected in tests. Production uses provider defaults.
 	httpClient *http.Client
 }
 
 var _ pluginsdk.Plugin = (*voicePlugin)(nil)
 
-// HandleWebhook serves POST /api/plugins/kandev-plugin-voice/webhooks/transcribe.
-// The manifest declares the key as `access: authenticated`, so kandev has
-// already rejected anonymous callers before this runs.
+// HandleWebhook serves the authenticated webhooks declared in the manifest.
 func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookRequest) (*pluginsdk.WebhookResponse, error) {
 	if req.WebhookKey != "transcribe" {
 		return jsonError(http.StatusNotFound, "unknown webhook"), nil
@@ -98,10 +95,19 @@ func (p *voicePlugin) transcriber(ctx context.Context) (*Transcriber, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get config: %w", err)
 	}
-	key, _ := config["openai_api_key"].(string)
+	key := modeAPIKey(config, "openai_transcription_api_key")
 	endpoint, _ := config["openai_base_url"].(string)
 	model, _ := config["openai_model"].(string)
 	return NewTranscriber(key, endpoint, model, p.httpClient), nil
+}
+
+func modeAPIKey(config map[string]any, field string) string {
+	key, _ := config[field].(string)
+	if key = strings.TrimSpace(key); key != "" {
+		return key
+	}
+	shared, _ := config["openai_api_key"].(string)
+	return strings.TrimSpace(shared)
 }
 
 // transcribeErrorResponse maps a relay failure onto a status the UI can act

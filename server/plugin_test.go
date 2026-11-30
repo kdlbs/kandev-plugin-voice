@@ -122,10 +122,27 @@ func TestHandleWebhook_UsesOperatorModelOverride(t *testing.T) {
 	require.Equal(t, "gpt-4o-transcribe", stub.model)
 }
 
+func TestTranscriptionUsesItsOwnCredential(t *testing.T) {
+	stub := newUpstreamStub(t, http.StatusOK, `{"text":"hi"}`)
+	p := configuredPlugin(t, stub, map[string]any{
+		"openai_transcription_api_key": " transcription-key ",
+		"openai_realtime_api_key":      "realtime-key",
+	})
+	body, contentType := audioUpload(t, audioFormField, "recording.webm", "", []byte("bytes"))
+
+	resp, err := p.HandleWebhook(context.Background(), transcribeRequest(body, contentType))
+
+	require.NoError(t, err)
+	require.EqualValues(t, http.StatusOK, resp.Status)
+	require.Equal(t, "Bearer transcription-key", stub.authorization)
+}
+
 func TestHandleWebhook_WithoutKeyReturns503AndNeverCallsUpstream(t *testing.T) {
 	stub := newUpstreamStub(t, http.StatusOK, `{"text":"should not happen"}`)
 	p := &voicePlugin{httpClient: &http.Client{}}
-	p.SetHost(newFakeHost(map[string]any{"openai_base_url": stub.server.URL}))
+	p.SetHost(newFakeHost(map[string]any{
+		"openai_base_url": stub.server.URL, "openai_realtime_api_key": "realtime-key",
+	}))
 	body, contentType := audioUpload(t, audioFormField, "recording.webm", "", []byte("bytes"))
 
 	resp, err := p.HandleWebhook(context.Background(), transcribeRequest(body, contentType))

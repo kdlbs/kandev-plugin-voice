@@ -1,0 +1,15 @@
+--- a/apps/web/components/task/chat/chat-input-toolbar-composer.test.tsx
++++ b/apps/web/components/task/chat/chat-input-toolbar-composer.test.tsx
+@@ -148,6 +148,12 @@
+     expect(lastSlotProps().composer).toBe(composer);
+   });
+
++  it("exposes the same action slot in a minimal chat toolbar", () => {
++    const composer = makeCapability();
++    renderToolbar({ minimalToolbar: true, composerCapability: composer, composerSurface: "quick-chat" });
++    expect(lastSlotProps()).toMatchObject({ composer, surface: "quick-chat" });
++  });
++
+   it("reaches the slot on mobile", () => {
+     responsiveMock.breakpoint = "mobile";
+     const composer = makeCapability();
