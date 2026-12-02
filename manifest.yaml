@@ -5,7 +5,7 @@
 # transcription and voice conversation signaling.
 id: "kandev-plugin-voice"
 api_version: 1
-version: "0.2.0"
+version: "0.3.0"
 display_name: "Voice Mode"
 description: "Dictate into Kandev composers or talk with agents through OpenAI Realtime."
 author: "kandev"

@@ -1,7 +1,7 @@
 .PHONY: build ui ui-install test test-go test-ui smoke-bundle test-package-verifier test-release-version typecheck fmt check-format vet package package-host verify-package verify-package-host package-file sdk-check clean
 
 BIN := bin/kandev-plugin-voice
-VERSION := 0.2.0
+VERSION := 0.3.0
 STAGE := .build/stage
 PKG_OUT := kandev-plugin-voice-$(VERSION).tar.gz
 # Packaging only: checkout the commit in .kandev-tooling-ref, including pluginsdk/.

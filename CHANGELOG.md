@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0] - 2026-12-02
+
+### Changed
+
+- feat: add OpenAI Realtime conversations to agent chats (#10) (db1871a)
+- build: migrate Voice to public plugin SDK 0.1.0 (#9) (b31c92c)
+
+
 ## [0.2.0] - 2026-10-05
 
 ### Changed
