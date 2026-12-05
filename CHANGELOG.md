@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0] - 2026-12-05
+
+### Changed
+
+- feat: simplify Voice Mode settings (#11) (6579075)
+
+
 ## [0.3.0] - 2026-12-02
 
 ### Changed
