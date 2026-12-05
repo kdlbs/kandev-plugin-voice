@@ -55,8 +55,10 @@ leaving a dead button.
 2. Optional: save a **Transcription API key** or **Shared API key** in the plugin's settings to
    enable the server engine for everyone on the install. Without it, the two
    browser engines still work and no audio ever reaches your server.
-3. Each user picks their engine, language, activation style and auto-send under
+3. Each user picks their language, recording style and auto-send under
    Settings → Plugins → Voice Mode. Those preferences are per-user, not shared.
+   Engine and model choices stay under **Advanced**; the shortcut row links to
+   the dictation binding.
 
 The key is an operator setting, rendered by kandev from the manifest's
 `config_schema` and stored in its encrypted vault. It never reaches the browser:
@@ -64,13 +66,14 @@ the plugin's Go half relays the audio server-side.
 
 ![The plugin's operator settings: OpenAI API key, endpoint and transcription model](docs/media/operator-key.png)
 
-Everything below that is per-user, and every control explains what it changes
-and what it costs:
+The personal section starts with the Voice Mode switch, then **Dictation** and
+**Voice conversations**. Every control explains what it changes and what it
+costs; engine and model choices live under **Advanced**.
 
-![Per-user Voice Mode settings: enable, engine, language, Whisper model, activation and auto-send](docs/media/settings.png)
+![Per-user Voice Mode settings: enable, language, recording, auto-send, voice, and Advanced](docs/media/settings.png)
 
 The dictation shortcut defaults to `Cmd/Ctrl+Shift+M` and is rebindable under
-Settings → Keyboard shortcuts like any other kandev shortcut. It is one of the
+**Settings → Plugins → Voice Mode → Keyboard shortcuts**. It is one of the
 few plugin bindings that fires while a composer has focus (manifest
 `allow_in_editor`), because dictating into the field you are typing in is the
 entire point.

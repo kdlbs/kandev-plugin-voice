@@ -119,17 +119,29 @@ const EN = {
   settingsEnabledLabel: "Enable Voice Mode",
   settingsEnabledHelp:
     "Enables dictation, its keyboard shortcut, and voice conversations with agents.",
-  settingsTranscriptionTitle: "Transcription",
-  settingsTranscriptionDescription: "Turn a recording into text in the composer.",
-  settingsRealtimeTitle: "Voice mode",
-  settingsRealtimeDescription: "Talk with the agent and hear its replies as they arrive.",
+  settingsDictationTitle: "Dictation",
+  settingsDictationDescription: "Turn a recording into text in the composer.",
+  settingsVoiceConversationsTitle: "Voice conversations",
+  settingsVoiceConversationsDescription:
+    "Talk with the agent and hear its replies as they arrive.",
+  settingsAdvanced: "Advanced",
+  settingsShortcutLabel: "Keyboard shortcut",
+  settingsShortcutHelp: "Change the key that starts or stops dictation in the focused composer.",
+  settingsShortcutAction: "Edit dictation shortcut",
+  settingsShortcutFallback: "Use Keyboard shortcuts below to change the dictation key.",
+  settingsTouchModeHelp:
+    "Tap to start or stop recording. This phone view does not change your saved desktop recording mode.",
+  settingsNoEngine: "This browser has no dictation engine Kandev can use.",
+  settingsRealtimeConnectionLabel: "OpenAI Realtime",
+  settingsRealtimeGuidance:
+    "Uses the OpenAI Realtime key configured by an administrator in Installation settings.",
   settingsRealtimeProvider: "OpenAI Realtime",
   settingsRealtimeModelLabel: "OpenAI Realtime model",
   settingsRealtimeModelHelp: "Applies to your next voice conversation. The installation default is set by an administrator.",
   settingsRealtimeModelDefault: "Installation default",
   settingsRealtimeModelMini: "GPT-Realtime-2.1 mini",
   settingsRealtimeModelFull: "GPT-Realtime-2.1",
-  settingsCoordinatorVoiceLabel: "Conversation voice",
+  settingsCoordinatorVoiceLabel: "Voice",
   settingsCoordinatorVoiceHelp:
     "Sets how the agent sounds in your next voice conversation.",
   settingsEngineLabel: "Dictation engine",
@@ -158,16 +170,16 @@ const EN = {
   settingsModelHelp:
     "Bigger models are more accurate and slower, and are downloaded once per browser. Only used by the in-browser Whisper engine.",
   settingsModelOption: "{{label}} ({{size}})",
-  settingsActivationLabel: "Activation",
+  settingsActivationLabel: "Start and stop recording",
   settingsActivationHelp:
     "Toggle starts on the first press and stops on the second. Hold records only while the button stays pressed. Touch devices always use toggle, because the system can reclaim a held finger mid-sentence.",
   settingsActivationToggle: "Press to start, press to stop",
   settingsActivationHold: "Hold to talk",
-  settingsAutoSendLabel: "Send as soon as I stop talking",
+  settingsAutoSendLabel: "Send after dictation",
   settingsAutoSendHelp:
     "Submits the composer right after the transcript is inserted, with no chance to read it first. The composer's own rules still apply, so a blocked form is never submitted.",
   settingsShortcutHint:
-    "The dictation shortcut is listed under Settings > Keyboard shortcuts and can be rebound there.",
+    "The dictation shortcut is listed under Settings > Plugins > Voice Mode > Keyboard shortcuts.",
   settingsSaveFailed: "Could not save your Voice Mode settings.",
   settingsInsecureContext:
     "This page is not a secure context, so no engine can reach the microphone. Open kandev over https:// or on http://localhost.",

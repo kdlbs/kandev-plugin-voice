@@ -33,12 +33,16 @@ export const plugin = {
     for (const slot of COMPOSER_SLOTS) {
       registry.registerComponent(slot, VoiceComposerAction);
     }
-    // The owner-scoped `plugin-settings` slot, not a settings route: kandev
-    // renders it inline at the top of this plugin's own page
-    // (Settings > Plugins > Voice Mode), right above the operator config form
-    // that holds the OpenAI key. A route would have to invent a URL and would
-    // sit somewhere the user has no reason to look.
-    registry.registerComponent("plugin-settings", VoiceSettingsPage);
+    // Current hosts expose the personal settings composition: rows and groups
+    // are host-styled, so the page keeps its structure when plugin CSS fails.
+    // Earlier supported hosts keep the legacy administrator-only slot and the
+    // same semantic controls.
+    const hostUsesPersonalSettings =
+      typeof (host.ui as Record<string, unknown>).SettingsRow === "function";
+    registry.registerComponent(
+      hostUsesPersonalSettings ? "plugin-personal-settings" : "plugin-settings",
+      VoiceSettingsPage,
+    );
     registry.registerKeybinding(TOGGLE_KEYBINDING_ID, (event) => {
       // Only claim the keypress when a composer actually took it. Returning
       // without acting lets whatever else is bound to the combo run.

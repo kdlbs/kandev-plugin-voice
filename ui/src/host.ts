@@ -90,11 +90,38 @@ export interface PluginToastApi {
   info(message: string, options?: Record<string, unknown>): string | number;
 }
 
+export type PluginStatusName = "registered" | "active" | "error" | "disabled" | "uninstalled";
+
+/** Host context for the opt-in personal settings contribution. */
+export interface PluginShortcutLinkEvent {
+  button: number;
+  metaKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  defaultPrevented: boolean;
+  preventDefault(): void;
+}
+
+export interface PluginShortcutLink {
+  href: string;
+  onClick(event: PluginShortcutLinkEvent): void;
+}
+
+export interface PluginPersonalSettingsSlotProps {
+  pluginId: string;
+  status: PluginStatusName;
+  isAdministrator: boolean;
+  shortcutLink(bindingId: string): PluginShortcutLink | null;
+}
+
 export interface PluginHostApi {
   pluginId: string;
   React: Record<string, unknown> & { createElement: unknown; Fragment: unknown };
   jsx: unknown;
   store: { getState(): unknown; subscribe(listener: () => void): () => void };
+  /** Present on hosts that also expose the personal settings composition. */
+  useResponsiveBreakpoint?: SdkHostApi["useResponsiveBreakpoint"];
   api: {
     fetch(path: string, init?: RequestInit): Promise<Response>;
     baseUrl: string;

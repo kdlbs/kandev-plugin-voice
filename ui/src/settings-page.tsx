@@ -1,8 +1,12 @@
 /**
  * Settings > Plugins > Voice Mode. Personal transcription and voice preferences.
- * The host renders administrator credentials and defaults in its config form.
+ *
+ * The host supplies the settings rows and group frame, so the structure stays
+ * readable even when `ui/plugin.css` fails to load. On hosts before the
+ * personal settings slot, the same component renders through the legacy
+ * `plugin-settings` slot with local structural styles.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { host } from "./host";
 import { detectVoiceCapabilities } from "./capabilities";
 import { LANGUAGE_OPTIONS } from "./languages";
@@ -19,109 +23,164 @@ import {
   type VoiceActivationMode,
   type WhisperWebModelSize,
 } from "./settings";
+import type { PluginPersonalSettingsSlotProps, PluginShortcutLink } from "./host";
 import { useServerRelayAvailable, useVoiceSettings } from "./use-dictation";
 
+type UiComponent = React.ComponentType<Record<string, unknown>>;
+
+type SettingsRowComponent = React.ComponentType<{
+  label: React.ReactNode;
+  description?: React.ReactNode;
+  descriptionId?: string;
+  control: React.ReactNode;
+  controlId?: string;
+  touchTarget?: "switch";
+}>;
+
 type UiExports = {
-  Card: React.ComponentType<Record<string, unknown>>;
-  CardContent: React.ComponentType<Record<string, unknown>>;
-  CardDescription: React.ComponentType<Record<string, unknown>>;
-  CardHeader: React.ComponentType<Record<string, unknown>>;
-  CardTitle: React.ComponentType<Record<string, unknown>>;
-  Label: React.ComponentType<Record<string, unknown>>;
-  Switch: React.ComponentType<Record<string, unknown>>;
-  Select: React.ComponentType<Record<string, unknown>>;
-  SelectContent: React.ComponentType<Record<string, unknown>>;
-  SelectItem: React.ComponentType<Record<string, unknown>>;
-  SelectTrigger: React.ComponentType<Record<string, unknown>>;
-  SelectValue: React.ComponentType<Record<string, unknown>>;
-  Alert: React.ComponentType<Record<string, unknown>>;
-  AlertDescription: React.ComponentType<Record<string, unknown>>;
+  SettingsSection?: UiComponent;
+  SettingsRow?: SettingsRowComponent;
+  Switch: UiComponent;
+  Select: UiComponent;
+  SelectContent: UiComponent;
+  SelectItem: UiComponent;
+  SelectTrigger: UiComponent;
+  SelectValue: UiComponent;
+  Alert: UiComponent;
+  AlertDescription: UiComponent;
 };
 
 function ui(): UiExports {
   return host().ui as unknown as UiExports;
 }
 
-/** One labelled control with its always-visible explanation underneath. */
-function Field({
-  label,
-  help,
-  htmlFor,
+function useCoarsePointer(): boolean {
+  const responsive = host().useResponsiveBreakpoint?.() as
+    | { isMobile: boolean; isFinePointer?: boolean }
+    | undefined;
+  if (responsive) return responsive.isMobile || responsive.isFinePointer === false;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(pointer: coarse)").matches;
+}
+
+/** A settings group; host-owned on current Kandev, structural fallback before it. */
+function Section({
+  id,
+  title,
+  description,
   children,
 }: {
-  label: string;
-  help: string;
-  htmlFor: string;
+  id: string;
+  title: string;
+  description: string;
   children: React.ReactNode;
 }) {
-  const { Label } = ui();
+  const SettingsSection = ui().SettingsSection;
+  if (SettingsSection) {
+    return (
+      <div data-testid={`voice-plugin-section-${id}`}>
+        <SettingsSection title={title} description={description}>
+          {children}
+        </SettingsSection>
+      </div>
+    );
+  }
   return (
-    <div className="kv-field">
-      <Label key="label" htmlFor={htmlFor}>{label}</Label>
-      {children}
-      <p key="help" id={`${htmlFor}-help`} className="kv-help">{help}</p>
-    </div>
+    <section
+      className="kv-settings-section"
+      aria-labelledby={`voice-plugin-section-${id}`}
+      data-testid={`voice-plugin-section-${id}`}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "1rem",
+        paddingTop: "1.25rem",
+        borderTop: "1px solid var(--border)",
+      }}
+    >
+      <header className="kv-settings-heading">
+        <h3 id={`voice-plugin-section-${id}`} style={{ margin: 0 }}>
+          {title}
+        </h3>
+        <p style={{ margin: "0.25rem 0 0", color: "var(--muted-foreground)" }}>{description}</p>
+      </header>
+      <div className="kv-settings-rows" style={{ display: "grid", gap: 0 }}>
+        {children}
+      </div>
+    </section>
   );
 }
 
-function ToggleField({
+function SettingsRowView({
   label,
-  help,
-  checked,
-  onChange,
+  description,
+  descriptionId,
+  control,
+  controlId,
+  touchTarget,
   testId,
 }: {
   label: string;
-  help: string;
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  testId: string;
+  description?: string;
+  descriptionId?: string;
+  control: React.ReactNode;
+  controlId?: string;
+  touchTarget?: "switch";
+  testId?: string;
 }) {
-  const { Label, Switch } = ui();
-  return (
-    <div className="kv-field">
-      <div key="row" className="kv-field__row">
-        <Label key="label" htmlFor={testId}>{label}</Label>
-        <Switch
-          key="switch"
-          id={testId}
-          data-testid={testId}
-          aria-describedby={`${testId}-help`}
-          checked={checked}
-          onCheckedChange={onChange}
-          className="kv-cursor-pointer"
+  const SettingsRow = ui().SettingsRow;
+  if (SettingsRow) {
+    return (
+      <div data-testid={testId}>
+        <SettingsRow
+          label={label}
+          description={description}
+          descriptionId={descriptionId}
+          control={control}
+          controlId={controlId}
+          touchTarget={touchTarget}
         />
       </div>
-      <p key="help" id={`${testId}-help`} className="kv-help">{help}</p>
+    );
+  }
+  return (
+    <div
+      className="kv-row"
+      data-testid={testId}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "0.75rem",
+        paddingBlock: "0.75rem",
+        borderTop: "1px solid var(--border)",
+      }}
+    >
+      <div className="kv-row__text" style={{ minWidth: 0 }}>
+        <label className="kv-row__label" htmlFor={controlId} style={{ fontWeight: 500 }}>
+          {label}
+        </label>
+        {description && (
+          <p
+            className="kv-help"
+            id={descriptionId ?? (controlId ? `${controlId}-help` : undefined)}
+            style={{ margin: "0.25rem 0 0", color: "var(--muted-foreground)" }}
+          >
+            {description}
+          </p>
+        )}
+      </div>
+      <div
+        className={touchTarget === "switch" ? "kv-row__control kv-row__control--switch" : "kv-row__control"}
+        style={
+          touchTarget === "switch"
+            ? { display: "flex", alignItems: "center", justifyContent: "flex-end", minHeight: "2.75rem" }
+            : undefined
+        }
+      >
+        {control}
+      </div>
     </div>
   );
-}
-
-type EngineOption = { value: VoiceEngine; labelKey: StringKey; helpKey: StringKey; available: boolean };
-
-function engineOptions(relayAvailable: boolean | null): EngineOption[] {
-  const caps = detectVoiceCapabilities();
-  return [
-    { value: "auto", labelKey: "settingsEngineAuto", helpKey: "settingsEngineAutoHelp", available: true },
-    {
-      value: "webSpeech",
-      labelKey: "settingsEngineWebSpeech",
-      helpKey: "settingsEngineWebSpeechHelp",
-      available: caps.webSpeech,
-    },
-    {
-      value: "whisperWeb",
-      labelKey: "settingsEngineWhisperWeb",
-      helpKey: "settingsEngineWhisperWebHelp",
-      available: caps.whisperWeb,
-    },
-    {
-      value: "whisperServer",
-      labelKey: "settingsEngineWhisperServer",
-      helpKey: "settingsEngineWhisperServerHelp",
-      available: caps.audioCapture && relayAvailable !== false,
-    },
-  ];
 }
 
 type SelectOption<T extends string> = { value: T; label: string };
@@ -143,30 +202,114 @@ function SelectField<T extends string>({
 }) {
   const { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } = ui();
   return (
-    <Field label={label} help={help} htmlFor={id}>
-      <Select key="select" value={selected} onValueChange={(value: string) => {
-        const option = options.find((item) => item.value === value);
-        if (option) onChange(option.value);
-      }}>
-        <SelectTrigger
-          key="trigger"
-          id={id}
-          aria-describedby={`${id}-help`}
-          className="kv-settings-select kv-cursor-pointer"
-          data-testid={id}
+    <SettingsRowView
+      label={label}
+      description={help}
+      descriptionId={`${id}-help`}
+      controlId={id}
+      testId={`${id}-row`}
+      control={
+        <Select
+          value={selected}
+          onValueChange={(value: string) => {
+            const option = options.find((item) => item.value === value);
+            if (option) onChange(option.value);
+          }}
         >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent key="options">
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value} className="kv-cursor-pointer">
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
+          <SelectTrigger
+            id={id}
+            aria-describedby={`${id}-help`}
+            className="kv-settings-select kv-cursor-pointer"
+            data-testid={id}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((option) => (
+              <SelectItem key={option.value} value={option.value} className="kv-cursor-pointer">
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    />
   );
+}
+
+function SwitchRow({
+  id,
+  label,
+  help,
+  checked,
+  onChange,
+  testId,
+}: {
+  id: string;
+  label: string;
+  help: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  testId: string;
+}) {
+  const { Switch } = ui();
+  return (
+    <SettingsRowView
+      label={label}
+      description={help}
+      descriptionId={`${id}-help`}
+      controlId={id}
+      touchTarget="switch"
+      testId={`${testId}-row`}
+      control={
+        <Switch
+          id={id}
+          data-testid={testId}
+          aria-describedby={`${id}-help`}
+          checked={checked}
+          onCheckedChange={onChange}
+          className="kv-cursor-pointer"
+        />
+      }
+    />
+  );
+}
+
+type EngineOption = {
+  value: VoiceEngine;
+  labelKey: StringKey;
+  helpKey: StringKey;
+  available: boolean;
+};
+
+function engineOptions(relayAvailable: boolean | null): EngineOption[] {
+  const caps = detectVoiceCapabilities();
+  return [
+    {
+      value: "auto",
+      labelKey: "settingsEngineAuto",
+      helpKey: "settingsEngineAutoHelp",
+      available: true,
+    },
+    {
+      value: "webSpeech",
+      labelKey: "settingsEngineWebSpeech",
+      helpKey: "settingsEngineWebSpeechHelp",
+      available: caps.webSpeech,
+    },
+    {
+      value: "whisperWeb",
+      labelKey: "settingsEngineWhisperWeb",
+      helpKey: "settingsEngineWhisperWebHelp",
+      available: caps.whisperWeb,
+    },
+    {
+      value: "whisperServer",
+      labelKey: "settingsEngineWhisperServer",
+      helpKey: "settingsEngineWhisperServerHelp",
+      available: caps.audioCapture && relayAvailable !== false,
+    },
+  ];
 }
 
 const MODEL_LABELS: Record<RealtimeModel, StringKey> = {
@@ -175,74 +318,43 @@ const MODEL_LABELS: Record<RealtimeModel, StringKey> = {
   "gpt-realtime-2.1": "settingsRealtimeModelFull",
 };
 
-function TranscriptionSettings({
+function DictationSection({
   settings,
   save,
+  shortcutLink,
 }: {
   settings: VoiceSettings;
   save: (patch: Parameters<typeof updateSettings>[0]) => void;
+  shortcutLink: PluginShortcutLink | null;
 }) {
-  const { Alert, AlertDescription } = ui();
+  const coarsePointer = useCoarsePointer();
   const relayAvailable = useServerRelayAvailable();
-  const engines = engineOptions(relayAvailable);
-  const activeEngine = engines.find((engine) => engine.value === settings.engine);
-  const size = formatApproxSize(WHISPER_WEB_MODELS.base.approxBytes);
+  const caps = detectVoiceCapabilities();
 
   return (
-    <section aria-labelledby="kv-settings-transcription" className="kv-settings-section">
-      <header key="heading" className="kv-settings-heading">
-        <h3 key="title" id="kv-settings-transcription">{t("settingsTranscriptionTitle")}</h3>
-        <p key="description">{t("settingsTranscriptionDescription")}</p>
-      </header>
+    <Section
+      id="dictation"
+      title={t("settingsDictationTitle")}
+      description={t("settingsDictationDescription")}
+    >
+      <SelectField
+        id="voice-plugin-language"
+        label={t("settingsLanguageLabel")}
+        help={t("settingsLanguageHelp")}
+        selected={settings.language}
+        options={[{ value: "auto", label: t("settingsLanguageAuto") }, ...LANGUAGE_OPTIONS]}
+        onChange={(language) => save({ language })}
+      />
 
-      {relayAvailable === false && (
-        <Alert key="relay">
-          <AlertDescription>{t("settingsRelayUnconfigured")}</AlertDescription>
-        </Alert>
-      )}
-
-      <div key="controls" className="kv-settings-grid">
-        <SelectField<VoiceEngine>
-          key="engine"
-          id="voice-plugin-engine"
-          label={t("settingsEngineLabel")}
-          help={activeEngine ? t(activeEngine.helpKey, { size }) : t("settingsEngineHelp")}
-          selected={settings.engine}
-          options={engines.map((engine) => ({
-            value: engine.value,
-            label: t(engine.labelKey) + (engine.available ? "" : ` (${t("settingsEngineUnavailable")})`),
-          }))}
-          onChange={(engine) => save({ engine })}
+      {coarsePointer ? (
+        <SettingsRowView
+          label={t("settingsActivationLabel")}
+          description={t("settingsTouchModeHelp")}
+          testId="voice-plugin-touch-mode"
+          control={<span className="kv-settings-value">{t("settingsActivationToggle")}</span>}
         />
-
-        <SelectField
-          key="language"
-          id="voice-plugin-language"
-          label={t("settingsLanguageLabel")}
-          help={t("settingsLanguageHelp")}
-          selected={settings.language}
-          options={[{ value: "auto", label: t("settingsLanguageAuto") }, ...LANGUAGE_OPTIONS]}
-          onChange={(language) => save({ language })}
-        />
-
-        <SelectField<WhisperWebModelSize>
-          key="whisper-model"
-          id="voice-plugin-model"
-          label={t("settingsModelLabel")}
-          help={t("settingsModelHelp")}
-          selected={settings.whisperWebModel}
-          options={Object.values(WHISPER_WEB_MODELS).map((model) => ({
-            value: model.size,
-            label: t("settingsModelOption", {
-              label: model.label,
-              size: formatApproxSize(model.approxBytes),
-            }),
-          }))}
-          onChange={(whisperWebModel) => save({ whisperWebModel })}
-        />
-
+      ) : (
         <SelectField<VoiceActivationMode>
-          key="activation"
           id="voice-plugin-mode"
           label={t("settingsActivationLabel")}
           help={t("settingsActivationHelp")}
@@ -253,22 +365,58 @@ function TranscriptionSettings({
           ]}
           onChange={(mode) => save({ mode })}
         />
-      </div>
+      )}
 
-      <ToggleField
-        key="auto-send"
+      <SwitchRow
+        id="voice-plugin-auto-send"
         testId="voice-plugin-auto-send"
         label={t("settingsAutoSendLabel")}
         help={t("settingsAutoSendHelp")}
         checked={settings.autoSend}
         onChange={(autoSend) => save({ autoSend })}
       />
-      <p key="shortcut" className="kv-help">{t("settingsShortcutHint")}</p>
-    </section>
+
+      <SettingsRowView
+        label={t("settingsShortcutLabel")}
+        description={t("settingsShortcutHelp")}
+        testId="voice-plugin-shortcut-row"
+        control={
+          shortcutLink ? (
+            <a
+              className="kv-link"
+              href={shortcutLink.href}
+              onClick={shortcutLink.onClick}
+              data-testid="voice-plugin-shortcut-link"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                minHeight: "2.75rem",
+                paddingInline: "0.25rem",
+              }}
+            >
+              {t("settingsShortcutAction")}
+            </a>
+          ) : (
+            <span className="kv-help">{t("settingsShortcutFallback")}</span>
+          )
+        }
+      />
+
+      {!caps.audioCapture && !caps.webSpeech && (
+        <p className="kv-note" data-testid="voice-plugin-no-engine">
+          {t("settingsNoEngine")}
+        </p>
+      )}
+      {relayAvailable === false && (
+        <p className="kv-note" data-testid="voice-plugin-relay-note">
+          {t("settingsRelayUnconfigured")}
+        </p>
+      )}
+    </Section>
   );
 }
 
-function RealtimeSettings({
+function VoiceConversationsSection({
   settings,
   save,
 }: {
@@ -276,80 +424,158 @@ function RealtimeSettings({
   save: (patch: Parameters<typeof updateSettings>[0]) => void;
 }) {
   return (
-    <section aria-labelledby="kv-settings-voice" className="kv-settings-section">
-      <header key="heading" className="kv-settings-heading">
-        <h3 key="title" id="kv-settings-voice">{t("settingsRealtimeTitle")}</h3>
-        <p key="description">{t("settingsRealtimeDescription")}</p>
-      </header>
-      <div key="provider" className="kv-settings-provider" role="group" aria-labelledby="kv-settings-openai">
-        <h4 key="title" id="kv-settings-openai">{t("settingsRealtimeProvider")}</h4>
-        <div key="controls" className="kv-settings-grid">
-          <SelectField<RealtimeModel>
-            key="realtime-model"
-            id="voice-plugin-realtime-model"
-            label={t("settingsRealtimeModelLabel")}
-            help={t("settingsRealtimeModelHelp")}
-            selected={settings.realtimeModel}
-            options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
-            onChange={(realtimeModel) => save({ realtimeModel })}
-          />
-
-          <SelectField<RealtimeVoice>
-            key="voice"
-            id="voice-plugin-coordinator-voice"
-            label={t("settingsCoordinatorVoiceLabel")}
-            help={t("settingsCoordinatorVoiceHelp")}
-            selected={settings.coordinatorVoice}
-            options={REALTIME_VOICES.map((value) => ({
-              value,
-              label: value.charAt(0).toUpperCase() + value.slice(1),
-            }))}
-            onChange={(coordinatorVoice) => save({ coordinatorVoice })}
-          />
-        </div>
-      </div>
-    </section>
+    <Section
+      id="voice-conversations"
+      title={t("settingsVoiceConversationsTitle")}
+      description={t("settingsVoiceConversationsDescription")}
+    >
+      <SelectField<RealtimeVoice>
+        id="voice-plugin-coordinator-voice"
+        label={t("settingsCoordinatorVoiceLabel")}
+        help={t("settingsCoordinatorVoiceHelp")}
+        selected={settings.coordinatorVoice}
+        options={REALTIME_VOICES.map((value) => ({
+          value,
+          label: value.charAt(0).toUpperCase() + value.slice(1),
+        }))}
+        onChange={(coordinatorVoice) => save({ coordinatorVoice })}
+      />
+      <p className="kv-help" data-testid="voice-plugin-realtime-provider">
+        {t("settingsRealtimeConnectionLabel")}: {t("settingsRealtimeGuidance")}
+      </p>
+    </Section>
   );
 }
 
-export function VoiceSettingsPage() {
-  const { Alert, AlertDescription, Card, CardContent, CardDescription, CardHeader, CardTitle } = ui();
+function AdvancedSection({
+  settings,
+  save,
+  relayAvailable,
+}: {
+  settings: VoiceSettings;
+  save: (patch: Parameters<typeof updateSettings>[0]) => void;
+  relayAvailable: boolean | null;
+}) {
+  const engines = engineOptions(relayAvailable);
+  const caps = detectVoiceCapabilities();
+  const whisperAvailable =
+    settings.engine === "whisperWeb" || (settings.engine === "auto" && caps.whisperWeb);
+  const activeEngine = engines.find((engine) => engine.value === settings.engine);
+
+  const engineHelp = activeEngine
+    ? t(activeEngine.helpKey, { size: formatApproxSize(WHISPER_WEB_MODELS.base.approxBytes) })
+    : t("settingsEngineHelp");
+
+  return (
+    <details
+      className="kv-advanced"
+      data-testid="voice-plugin-advanced"
+      style={{ borderTop: "1px solid var(--border)", paddingTop: "1rem" }}
+    >
+      <summary
+        className="kv-advanced__summary"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          minHeight: "2.75rem",
+          cursor: "pointer",
+          fontWeight: 600,
+        }}
+      >
+        {t("settingsAdvanced")}
+      </summary>
+      <div
+        className="kv-advanced__body"
+        style={{ display: "grid", gap: "1rem", paddingTop: "0.75rem" }}
+      >
+        <SelectField<VoiceEngine>
+          id="voice-plugin-engine"
+          label={t("settingsEngineLabel")}
+          help={engineHelp}
+          selected={settings.engine}
+          options={engines.map((engine) => ({
+            value: engine.value,
+            label:
+              t(engine.labelKey) + (engine.available ? "" : ` (${t("settingsEngineUnavailable")})`),
+          }))}
+          onChange={(engine) => save({ engine })}
+        />
+        {whisperAvailable && (
+          <SelectField<WhisperWebModelSize>
+            id="voice-plugin-model"
+            label={t("settingsModelLabel")}
+            help={t("settingsModelHelp")}
+            selected={settings.whisperWebModel}
+            options={Object.values(WHISPER_WEB_MODELS).map((model) => ({
+              value: model.size,
+              label: t("settingsModelOption", {
+                label: model.label,
+                size: formatApproxSize(model.approxBytes),
+              }),
+            }))}
+            onChange={(whisperWebModel) => save({ whisperWebModel })}
+          />
+        )}
+        <SelectField<RealtimeModel>
+          id="voice-plugin-realtime-model"
+          label={t("settingsRealtimeModelLabel")}
+          help={t("settingsRealtimeModelHelp")}
+          selected={settings.realtimeModel}
+          options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
+          onChange={(realtimeModel) => save({ realtimeModel })}
+        />
+      </div>
+    </details>
+  );
+}
+
+export type VoiceSettingsPageProps = {
+  slotProps?: PluginPersonalSettingsSlotProps;
+};
+
+export function VoiceSettingsPage(props?: VoiceSettingsPageProps) {
+  const slotProps = props?.slotProps;
+  const { Alert, AlertDescription } = ui();
   const settings = useVoiceSettings();
+  const relayAvailable = useServerRelayAvailable();
   const [secureContext, setSecureContext] = useState(true);
 
   useEffect(() => {
     setSecureContext(typeof window === "undefined" ? true : window.isSecureContext);
   }, []);
 
-  const save = useCallback((patch: Parameters<typeof updateSettings>[0]) => {
+  const save = (patch: Parameters<typeof updateSettings>[0]) => {
     void updateSettings(patch).catch(() => host().toast.error(t("settingsSaveFailed")));
-  }, []);
+  };
 
   return (
-    <Card data-testid="voice-plugin-settings">
-      <CardHeader key="header">
-        <CardTitle key="title">{t("settingsTitle")}</CardTitle>
-        <CardDescription key="description">{t("settingsSubtitle")}</CardDescription>
-      </CardHeader>
-      <CardContent key="content" className="kv-settings">
-        {!secureContext && (
-          <Alert key="security" variant="destructive">
-            <AlertDescription>{t("settingsInsecureContext")}</AlertDescription>
-          </Alert>
-        )}
+    <div
+      className="kv-settings"
+      data-testid="voice-plugin-settings"
+      style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}
+    >
+      {!secureContext && (
+        <Alert variant="destructive">
+          <AlertDescription>{t("settingsInsecureContext")}</AlertDescription>
+        </Alert>
+      )}
 
-        <ToggleField
-          key="enable"
-          testId="voice-plugin-enabled"
-          label={t("settingsEnabledLabel")}
-          help={t("settingsEnabledHelp")}
-          checked={settings.enabled}
-          onChange={(enabled) => save({ enabled })}
-        />
+      <SwitchRow
+        id="voice-plugin-enabled"
+        testId="voice-plugin-enabled"
+        label={t("settingsEnabledLabel")}
+        help={t("settingsEnabledHelp")}
+        checked={settings.enabled}
+        onChange={(enabled) => save({ enabled })}
+      />
 
-        <TranscriptionSettings key="transcription" settings={settings} save={save} />
-        <RealtimeSettings key="realtime" settings={settings} save={save} />
-      </CardContent>
-    </Card>
+      <DictationSection
+        settings={settings}
+        save={save}
+        shortcutLink={slotProps?.shortcutLink?.("toggle-dictation") ?? null}
+      />
+      <VoiceConversationsSection settings={settings} save={save} />
+      <AdvancedSection settings={settings} save={save} relayAvailable={relayAvailable} />
+    </div>
   );
 }
