@@ -292,6 +292,95 @@
   width: 100%;
 }
 
+/* Structural rows used only on hosts before the shared SettingsRow export.
+ * Current hosts supply the same geometry, so these rules never apply there. */
+.kv-settings-rows {
+  display: grid;
+  gap: 0;
+}
+
+.kv-row {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-block: 0.75rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.kv-row:first-child {
+  border-block-start: 0;
+}
+
+.kv-row__text {
+  min-width: 0;
+}
+
+.kv-row__label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.kv-row__control {
+  min-width: 0;
+}
+
+.kv-settings-value {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.kv-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.kv-link {
+  color: var(--primary);
+  font-size: 0.8125rem;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.kv-advanced {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 1rem;
+}
+
+.kv-advanced__summary {
+  min-height: 2.75rem;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.kv-advanced__body {
+  display: grid;
+  gap: 1rem;
+  padding-block-start: 0.75rem;
+}
+
+@media (min-width: 768px) {
+  .kv-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .kv-row__control {
+    max-width: min(50%, 28rem);
+    flex-shrink: 0;
+  }
+
+  .kv-row__control--switch {
+    min-height: 2.75rem;
+    display: flex;
+    align-items: center;
+  }
+}
+
 .kv-voice-panel[data-established="true"] .kv-voice-panel-icon {
   --kv-orb-color: oklch(0.66 0.15 267);
   position: relative;
