@@ -107,7 +107,7 @@ await import(`${pathToFileURL(path.join(uiRoot, "bundle.js")).href}?artifact-smo
 assert.equal(registeredPluginId, "kandev-plugin-voice");
 assert.ok(registeredPlugin);
 
-function hostFixture(withAction) {
+function hostFixture(withAction, withSettingsRow = false) {
   const saved = {
     enabled: true,
     engine: "webSpeech",
@@ -126,6 +126,7 @@ function hostFixture(withAction) {
     Progress,
   };
   if (withAction) ui.Action = Action;
+  if (withSettingsRow) ui.SettingsRow = PassThrough;
   return {
     pluginId: "kandev-plugin-voice",
     React,
@@ -234,5 +235,27 @@ for (const withAction of [true, false]) {
   }
 }
 
+function registeredSlots(withSettingsRow) {
+  const components = new Map();
+  registeredPlugin.initialize(
+    {
+      registerComponent(name, component) {
+        components.set(name, component);
+      },
+      registerKeybinding() {},
+    },
+    hostFixture(true, withSettingsRow),
+  );
+  registeredPlugin.destroy();
+  return components;
+}
+
+const legacySlots = registeredSlots(false);
+assert.equal(legacySlots.has("plugin-settings"), true, "older hosts keep the legacy settings slot");
+assert.equal(legacySlots.has("plugin-personal-settings"), false);
+const currentSlots = registeredSlots(true);
+assert.equal(currentSlots.has("plugin-personal-settings"), true, "current hosts get the personal settings slot");
+assert.equal(currentSlots.has("plugin-settings"), false);
+
 window.close();
-console.log("built bundle smoke passed on four stock composer surfaces");
+console.log("built bundle smoke passed on four stock composer surfaces and both settings slots");
