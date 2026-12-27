@@ -31,26 +31,46 @@ export type RealtimeVoice = (typeof REALTIME_VOICES)[number];
 export const REALTIME_MODELS = ["default", "gpt-realtime-2.1-mini", "gpt-realtime-2.1"] as const;
 export type RealtimeModel = (typeof REALTIME_MODELS)[number];
 
+export const IDLE_TIMEOUTS = ["45s", "5m", "30m", "never"] as const;
+export type IdleTimeout = (typeof IDLE_TIMEOUTS)[number];
+export const IDLE_TIMEOUT_MS: Record<IdleTimeout, number | undefined> = {
+  "45s": 45_000,
+  "5m": 5 * 60_000,
+  "30m": 30 * 60_000,
+  never: undefined,
+};
+
+export const DRAFT_MODEL = "gpt-live-transcribe";
+export type CallModel = RealtimeModel | typeof DRAFT_MODEL;
+
 export type VoiceSettings = {
+  draftBeforeSending: boolean;
+  trackCosts: boolean;
   enabled: boolean;
+  showDictationButton: boolean;
   engine: VoiceEngine;
   /** BCP-47 tag, or "auto" to follow the browser locale. */
   language: string;
   mode: VoiceActivationMode;
   autoSend: boolean;
   whisperWebModel: WhisperWebModelSize;
+  idleTimeout: IdleTimeout;
   spokenReplies: boolean;
   coordinatorVoice: RealtimeVoice;
   realtimeModel: RealtimeModel;
 };
 
 export const DEFAULT_SETTINGS: VoiceSettings = {
+  draftBeforeSending: false,
+  trackCosts: false,
   enabled: true,
+  showDictationButton: true,
   engine: "auto",
   language: "auto",
   mode: "toggle",
   autoSend: false,
   whisperWebModel: "base",
+  idleTimeout: "45s",
   spokenReplies: true,
   coordinatorVoice: "marin",
   realtimeModel: "default",
@@ -73,7 +93,12 @@ export function normalizeSettings(raw: unknown): VoiceSettings {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_SETTINGS };
   const value = raw as Partial<Record<keyof VoiceSettings, unknown>>;
   return {
+    draftBeforeSending: value.draftBeforeSending === true,
+    trackCosts: value.trackCosts === true,
     enabled: typeof value.enabled === "boolean" ? value.enabled : DEFAULT_SETTINGS.enabled,
+    showDictationButton: typeof value.showDictationButton === "boolean"
+      ? value.showDictationButton
+      : DEFAULT_SETTINGS.showDictationButton,
     engine: pick(value.engine, ENGINES, DEFAULT_SETTINGS.engine),
     language:
       typeof value.language === "string" && value.language.trim() !== ""
@@ -82,6 +107,7 @@ export function normalizeSettings(raw: unknown): VoiceSettings {
     mode: pick(value.mode, MODES, DEFAULT_SETTINGS.mode),
     autoSend: typeof value.autoSend === "boolean" ? value.autoSend : DEFAULT_SETTINGS.autoSend,
     whisperWebModel: pick(value.whisperWebModel, MODEL_SIZES, DEFAULT_SETTINGS.whisperWebModel),
+    idleTimeout: pick(value.idleTimeout, IDLE_TIMEOUTS, DEFAULT_SETTINGS.idleTimeout),
     spokenReplies: typeof value.spokenReplies === "boolean" ? value.spokenReplies : DEFAULT_SETTINGS.spokenReplies,
     coordinatorVoice: pick(value.coordinatorVoice, REALTIME_VOICES, DEFAULT_SETTINGS.coordinatorVoice),
     realtimeModel: pick(value.realtimeModel, REALTIME_MODELS, DEFAULT_SETTINGS.realtimeModel),

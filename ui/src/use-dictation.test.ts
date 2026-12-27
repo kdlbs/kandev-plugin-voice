@@ -1,3 +1,5 @@
+import { VoiceCosts } from "./costs";
+import { WhisperWebClient } from "./engines/whisper-web";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearHost } from "./host";
@@ -93,4 +95,47 @@ describe("useDictation lifecycle", () => {
     expect(track.stop).toHaveBeenCalledOnce();
     expect(onTranscript).not.toHaveBeenCalled();
   });
+});
+
+it("keeps the Whisper client and charges late clips to their original composer", async () => {
+  const first = new VoiceCosts({taskId: "a"});
+  const second = new VoiceCosts({taskId: "b"});
+  const firstClip = vi.spyOn(first, "clip");
+  const secondClip = vi.spyOn(second, "clip");
+  const init = vi.spyOn(WhisperWebClient.prototype, "init").mockResolvedValue();
+  const dispose = vi.spyOn(WhisperWebClient.prototype, "dispose");
+  let finish!: (value: string) => void;
+  const transcribe = vi.spyOn(WhisperWebClient.prototype, "transcribe")
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue("new draft");
+  const onTranscript = vi.fn();
+  const {result, rerender, unmount} = renderHook(
+    ({costs, runScope}) => useDictation({costs, runScope, onTranscript}),
+    {initialProps: {costs:first, runScope:"a"}},
+  );
+  async function record() {
+    act(() => result.current.start());
+    await act(async () => {
+      grantMicrophone?.({getTracks: () => []} as unknown as MediaStream);
+    });
+    act(() => result.current.stop());
+  }
+  try {
+    await waitFor(() => expect(result.current.engine).toBe("whisperWeb"));
+    await record();
+    await waitFor(() => expect(transcribe).toHaveBeenCalledOnce());
+    rerender({costs:second, runScope:"b"});
+    expect(dispose).not.toHaveBeenCalled();
+    await act(async () => finish("old draft"));
+    expect(firstClip).toHaveBeenCalledOnce();
+    expect(secondClip).not.toHaveBeenCalled();
+    expect(onTranscript).not.toHaveBeenCalled();
+    await record();
+    await waitFor(() => expect(onTranscript).toHaveBeenCalledWith("new draft"));
+    expect(secondClip).toHaveBeenCalledOnce();
+    expect(init.mock.instances[1]).toBe(init.mock.instances[0]);
+  } finally {
+    unmount();
+    vi.restoreAllMocks();
+  }
 });

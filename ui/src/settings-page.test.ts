@@ -48,6 +48,10 @@ it("keeps dictation visible and groups the voice and Realtime model inside a dis
   const dictation = await screen.findByRole("region", { name: "Dictation" });
   expect(within(dictation).getByLabelText("Language")).toBeTruthy();
   expect(within(dictation).getByLabelText("Dictation engine")).toBeTruthy();
+  fireEvent.click(within(dictation).getByLabelText("Show dictation button"));
+  await waitFor(() => expect(
+    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
+  ).toMatchObject({ showDictationButton: false, enabled: true }));
   const conversations = screen.getByText("Voice conversations");
   expect(conversations.closest("details")?.open).toBe(false);
   fireEvent.click(conversations);
@@ -58,11 +62,22 @@ it("keeps dictation visible and groups the voice and Realtime model inside a dis
   await waitFor(() => expect(
     host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
   ).toMatchObject({ realtimeModel: "gpt-realtime-2.1", engine: "auto" }));
+  expect(within(liveVoice).getByLabelText("End call after silence").textContent).toBe("45s");
+  fireEvent.click(within(liveVoice).getByRole("button", { name: "30 minutes" }));
+  await waitFor(() => expect(
+    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
+  ).toMatchObject({ idleTimeout: "30m" }));
   fireEvent.click(within(liveVoice).getByLabelText("Spoken replies"));
   await waitFor(() => expect(
     host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
   ).toMatchObject({ spokenReplies: false, coordinatorVoice: "marin" }));
   expect(within(liveVoice).queryByLabelText("Voice")).toBeNull();
+  fireEvent.click(within(liveVoice).getByLabelText("Draft before sending"));
+  await waitFor(() => expect(
+    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
+  ).toMatchObject({ draftBeforeSending: true }));
+  expect(within(liveVoice).queryByLabelText("Spoken replies")).toBeNull();
+  expect(within(liveVoice).queryByLabelText("OpenAI Realtime model")).toBeNull();
 });
 
 it("shows tap behavior on touch without changing the stored desktop mode", async () => {
@@ -262,4 +277,30 @@ it("mounts the host installation form only for admins and waits for Save before 
   expect(ref.mock.calls.at(-1)?.[0]).toBeNull();
   expect(screen.queryByTestId("voice-installation-form")).toBeNull();
   expect(screen.queryByText("Test connection")).toBeNull();
+});
+
+
+it("opts into usage storage and shows personal estimates only on a supporting host", async () => {
+  const host = installFakeHost({
+    ui: {
+      Label: "label",
+      Switch: ({ id, checked, onCheckedChange }: { id: string; checked: boolean; onCheckedChange(value: boolean): void }) =>
+        createElement("button", { id, role: "switch", "aria-checked": checked, onClick: () => onCheckedChange(!checked) }),
+      Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
+      SelectValue: () => useContext(SelectContext).value,
+      Alert: "div", AlertDescription: "p",
+    },
+  });
+  Object.assign(host.api, { supportsCostEstimates: true });
+  host.fetchMock.mockImplementation(async (path:string) => new Response(JSON.stringify(
+    path.startsWith("cost-estimates") ? [{ model:"gpt-live-transcribe", nanoUsd:17000000, events:1, unpriced:0, durationMs:60000 }] : {}
+  )));
+  render(createElement(VoiceSettingsPage));
+  fireEvent.click(await screen.findByText("Usage and costs"));
+  expect(await screen.findByText("1.00 min")).toBeTruthy();
+  expect(screen.getByText("Estimated · $0.017")).toBeTruthy();
+  const toggle = screen.getByLabelText("Track my voice usage");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  await waitFor(() => expect(host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`)).toMatchObject({trackCosts:true}));
 });

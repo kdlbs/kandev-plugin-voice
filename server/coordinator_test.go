@@ -251,3 +251,30 @@ func TestProviderRequiresSuccessfulSettingsTestForActorModelAndKey(t *testing.T)
 	check("admin", "{}", "untested")
 	require.Equal(t, 1, calls)
 }
+
+func TestDraftTranscriptionSignaling(t *testing.T) {
+	const sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+	calls := 0
+	p := &voicePlugin{httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		payload, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		if calls == 1 {
+			require.Equal(t, "https://api.openai.com/v1/realtime/client_secrets", r.URL.String())
+			require.Equal(t, "Bearer project-key", r.Header.Get("Authorization"))
+			require.JSONEq(t, `{"session":{"type":"transcription","audio":{"input":{"transcription":{"model":"gpt-live-transcribe"},"turn_detection":null}}}}`, string(payload))
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"value":"scoped-key"}`))}, nil
+		}
+		require.Equal(t, coordinatorEndpoint, r.URL.String())
+		require.Equal(t, "Bearer scoped-key", r.Header.Get("Authorization"))
+		require.Equal(t, sdpMediaType, r.Header.Get("Content-Type"))
+		require.Equal(t, sdp, string(payload))
+		return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader(sdp))}, nil
+	})}}
+	p.SetHost(newFakeHost(map[string]any{"openai_api_key": "project-key"}))
+	resp, err := p.HandleAction(context.Background(), coordinatorOfferRequest(sdp, liveDraftModel))
+	require.NoError(t, err)
+	require.EqualValues(t, 200, resp.Status)
+	require.Equal(t, sdp, string(resp.Body))
+	require.Equal(t, 2, calls)
+}

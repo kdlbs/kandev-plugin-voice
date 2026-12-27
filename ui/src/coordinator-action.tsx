@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PluginActionProps } from "@kdlbs/plugin-sdk";
 import { CoordinatorVoiceConnection, type CoordinatorVoiceState } from "./coordinator-connection";
-import { host, maybeHost, type NativeVoiceActions } from "./host";
+import { host, maybeHost, type NativeVoiceActions, type PluginComposerCapability } from "./host";
 import type { RealtimeModel, RealtimeVoice } from "./settings";
 import { IconMicrophone, IconMicrophoneOff, IconPlayerStopFilled, IconWaveform } from "./icons";
 import { t, type StringKey } from "./strings";
@@ -54,6 +54,7 @@ export function CoordinatorVoiceAction({
   touch,
   voice,
   model,
+  draft,
   spokenReplies = true,
   followTasks = false,
 }: {
@@ -63,6 +64,7 @@ export function CoordinatorVoiceAction({
   touch: boolean;
   voice: RealtimeVoice;
   model?: RealtimeModel;
+  draft?: PluginComposerCapability;
   spokenReplies?: boolean;
   followTasks?: boolean;
 }) {
@@ -81,11 +83,11 @@ export function CoordinatorVoiceAction({
   const running = state !== "idle";
   const established = ESTABLISHED.has(state);
   const visibleCaption = (textOnly || state === "speaking" || state === "playback-blocked") ? caption : undefined;
-  const status = running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
+  const status = draft && state === "listening" && !muted ? t("liveDraftListening") : running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
   useLayoutEffect(() => {
     const slot = captionSlot.current;
-    if (slot && visibleCaption) slot.scrollTop = slot.scrollHeight;
-  }, [visibleCaption]);
+    if (slot && visibleCaption) slot.scrollTop = textOnly ? 0 : slot.scrollHeight;
+  }, [visibleCaption, textOnly]);
   const connection = active.current;
   const toggleMute = useCallback(() => {
     if (!connection || connection !== active.current) return;
@@ -120,10 +122,11 @@ export function CoordinatorVoiceAction({
   const start = (initiallyMuted: boolean) => {
     if (!supported || disabled || !audio.current || activeVoiceSession()) return;
     cancelHandoff();
-    setTextOnly(!spokenReplies);
+    setTextOnly(!draft && !spokenReplies);
     setCaption({ text: "", newTextAt: 0 });
     setError("");
     const connection = new CoordinatorVoiceConnection(audio.current, {
+      draft,
       checkAvailable: coordinator.checkAvailable?.bind(coordinator),
       ask: (question, signal) => coordinator.ask(question, signal),
       getActivity: coordinator.getActivity?.bind(coordinator),
@@ -167,7 +170,8 @@ export function CoordinatorVoiceAction({
   };
   const label = t(running ? "chatVoiceStop" : "chatVoiceStart");
   const otherSessionActive = globalSession !== null && globalSession !== active.current;
-  const tooltip = !supported ? t("coordinatorVoiceBrowser")
+  const tooltip = !window.isSecureContext ? t("unavailableInsecure")
+    : !supported ? t("coordinatorVoiceBrowser")
     : otherSessionActive ? t("chatVoiceAlreadyActive")
     : running ? `${status}. ${label}.` : label;
   const testId = "voice-plugin-chat-voice";
@@ -214,6 +218,20 @@ export function CoordinatorVoiceAction({
           {icon}
         </Button>
       )}
+      {draft && established && (
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          title={muteLabel}
+          aria-label={muteLabel}
+          aria-pressed={muted}
+          data-testid="voice-plugin-mute"
+          onClick={toggleMute}
+        >
+          <MuteIcon className="kv-icon" />
+        </Button>
+      )}
       <audio
         key="audio"
         className="kv-conversation-audio"
@@ -228,7 +246,8 @@ export function CoordinatorVoiceAction({
       maybeHost()?.toast.error(t("coordinatorVoicePlayRequired"));
     });
   };
-  const panel = (running || error) && (
+  // Keep the text editor unobstructed while the user reviews a live draft.
+  const panel = (error || (running && !(draft && established))) && (
     <section className="kv-voice-panel" role="region" aria-label={t("chatVoicePanel")} data-testid="voice-plugin-panel" data-established={established}>
       <header key="status" className="kv-voice-panel-status">
         <span key="icon" aria-hidden="true" className="kv-voice-panel-icon" data-state={state} data-muted={muted}>

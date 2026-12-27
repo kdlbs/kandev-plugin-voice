@@ -190,6 +190,9 @@
 
 .kv-voice-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-block-size: min(85dvh, var(--radix-popover-content-available-height, 85dvh));
+  overflow: auto;
   gap: 0.75rem;
   padding: 0.75rem;
   border: 1px solid var(--border);
@@ -437,7 +440,8 @@
 }
 
 .kv-voice-caption-slot {
-  block-size: 4.5em;
+  max-block-size: min(14lh, 40dvh, max(3lh, calc(var(--radix-popover-content-available-height, 100dvh) - 9rem)));
+  white-space: pre-wrap;
   scrollbar-width: thin;
 }
 

@@ -4,6 +4,7 @@
  */
 
 export type CaptureHandle = {
+  startedAt?: number;
   stream: MediaStream;
   recorder: MediaRecorder;
   chunks: Blob[];
@@ -61,7 +62,7 @@ export function recordClip(stream: MediaStream, mime: string, ext: string): Capt
       if (e.data && e.data.size > 0) chunks.push(e.data);
     });
     recorder.start();
-    return { stream, recorder, chunks, mime, ext };
+    return { stream, recorder, chunks, mime, ext, startedAt: performance.now() };
   } catch (error) {
     stream.getTracks().forEach(track => track.stop());
     throw error;

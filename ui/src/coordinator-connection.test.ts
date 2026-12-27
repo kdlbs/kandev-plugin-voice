@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CoordinatorVoiceConnection } from "./coordinator-connection";
 import { clearHost, type NativeVoiceActions } from "./host";
+import { resetSettingsStore, updateSettings } from "./settings";
 import { installFakeHost } from "./test-host";
 
 class FakeChannel extends EventTarget {
@@ -45,9 +46,11 @@ let fakeHost: ReturnType<typeof installFakeHost>;
 function makeConnection(
   nativeActions: Pick<NativeVoiceActions, "checkAvailable" | "getActivity" | "interrupt"> = {},
   model?: "gpt-realtime-2.1",
+  draft?: import("./host").PluginComposerCapability,
 ) {
   const callbacks = {
     ...nativeActions,
+    draft,
     ask: vi.fn(async (_question: string, _signal: AbortSignal) => ({
       status: "completed" as const, text: "Review the release.", sessionId: "session", turnId: "turn",
     })),
@@ -80,8 +83,97 @@ describe("OpenAI Realtime WebRTC connection", () => {
   });
 
   afterEach(() => {
+    resetSettingsStore();
     clearHost();
     vi.unstubAllGlobals();
+  });
+
+  it("reports each Realtime response to the session that opened the connection", async () => {
+    Object.assign(fakeHost.api, { supportsCostEstimates: true });
+    await updateSettings({trackCosts:true});
+    const { connection } = makeConnection();
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({type:"session.created",session:{model:"gpt-realtime-2.1-mini"}});
+      const event = { type: "response.done", response: {
+        id: "resp_test", status: "completed", output: [],
+        usage: { input_token_details: {audio_tokens:100}, output_token_details: {text_tokens:10} },
+      }};
+      peer.client.receive(event);
+      peer.client.receive(event);
+      const posts = fakeHost.fetchMock.mock.calls.filter(([url]) => url === "cost-estimates");
+      expect(posts).toHaveLength(1);
+      expect(JSON.parse(posts[0]![1].body)).toEqual({
+        taskId:"task", sessionId:"session", id:"resp_test", model:"gpt-realtime-2.1-mini",
+        durationMs:0, nanoUsd:1024000,
+      });
+    } finally { connection.stop(); }
+  });
+
+  it("streams complete words and only submits an isolated final send command", async () => {
+    vi.useFakeTimers();
+    const composer = {
+      insertText: vi.fn(() => ({ status: "inserted" as const })),
+      submit: vi.fn(async () => ({ status: "submitted" as const })),
+      focus: vi.fn(),
+    };
+    const { connection, callbacks } = makeConnection({}, undefined, composer);
+    const delta = (item_id: string, delta: string) => peer.client.receive({
+      type: "conversation.item.input_audio_transcription.delta", item_id, delta,
+    });
+    const finish = (item_id: string, transcript: string) => peer.client.receive({
+      type: "conversation.item.input_audio_transcription.completed", item_id, transcript,
+    });
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("listening");
+      delta("a", "Review the side");
+      expect(composer.insertText).toHaveBeenCalledExactlyOnceWith("Review the");
+      delta("a", "bar.");
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(peer.client.send).toHaveBeenCalledWith(JSON.stringify({ type: "input_audio_buffer.commit" }));
+      finish("a", "Review the sidebar.");
+      expect(composer.insertText).toHaveBeenLastCalledWith("sidebar.");
+      delta("leading", " Review the side");
+      await vi.advanceTimersByTimeAsync(1100);
+      finish("leading", "Review the sidebar.");
+      expect(composer.insertText).toHaveBeenLastCalledWith("sidebar.");
+      delta("revised", "Keep this draft ");
+      await vi.advanceTimersByTimeAsync(1100);
+      finish("revised", "Kandev, send.");
+      expect(composer.insertText).toHaveBeenLastCalledWith("Keep this draft");
+      expect(composer.submit).not.toHaveBeenCalled();
+      expect(callbacks.onError).not.toHaveBeenCalled();
+      delta("b", "Kandev, send");
+      delta("b", " this tomorrow.");
+      await vi.advanceTimersByTimeAsync(1100);
+      finish("b", "Kandev, send this tomorrow.");
+      expect(composer.submit).not.toHaveBeenCalled();
+      composer.insertText.mockClear();
+      delta("c", "Kan d");
+      delta("c", "ev, ");
+      delta("c", "send message!");
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(composer.submit).not.toHaveBeenCalled();
+      finish("c", "Kandev, send message!");
+      finish("c", "Kandev, send message!");
+      expect(composer.submit).toHaveBeenCalledOnce();
+      expect(composer.insertText).not.toHaveBeenCalled();
+      expect(callbacks.ask).not.toHaveBeenCalled();
+      expect(callbacks.onError).not.toHaveBeenCalled();
+      delta("d", "Kandev, send");
+      await vi.advanceTimersByTimeAsync(1100);
+      connection.stop();
+      finish("d", "Kandev, send");
+      expect(composer.submit).toHaveBeenCalledOnce();
+    } finally {
+      connection.stop();
+      vi.useRealTimers();
+    }
   });
 
   it("does not prompt for the microphone or reach Realtime after denied access", async () => {
@@ -451,6 +543,51 @@ describe("OpenAI Realtime WebRTC connection", () => {
       expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/timed out while connecting the audio/i));
       expect(callbacks.onState).toHaveBeenLastCalledWith("idle");
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([["5m", 300_000], ["30m", 1_800_000], ["never", 3_600_000]] as const)(
+    "applies the personal %s idle timeout after unmuting",
+    async (idleTimeout, duration) => {
+      await updateSettings({ idleTimeout });
+      vi.useFakeTimers();
+      const { connection, callbacks } = makeConnection();
+      try {
+        await connection.start();
+        peer.connect();
+        peer.client.receive({ type: "session.created" });
+        peer.client.receive({ type: "session.updated" });
+        await vi.advanceTimersByTimeAsync(1);
+        connection.setMuted(true);
+        await vi.advanceTimersByTimeAsync(duration);
+        connection.setMuted(false);
+        await vi.advanceTimersByTimeAsync(duration - 1);
+        expect(callbacks.onState).toHaveBeenLastCalledWith("listening");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(callbacks.onState).toHaveBeenLastCalledWith(idleTimeout === "never" ? "listening" : "idle");
+      } finally {
+        connection.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps a phrase that starts just before the silence deadline", async () => {
+    vi.useFakeTimers();
+    const { connection, callbacks } = makeConnection();
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      peer.client.receive({ type: "session.updated" });
+      await vi.advanceTimersByTimeAsync(44_999);
+      peer.client.receive({ type: "input_audio_buffer.speech_started", item_id: "speech" });
+      await vi.advanceTimersByTimeAsync(2_000);
+      peer.client.receive({ type: "input_audio_buffer.committed", item_id: "speech" });
+      expect(callbacks.onState).toHaveBeenLastCalledWith("processing");
+    } finally {
+      connection.stop();
       vi.useRealTimers();
     }
   });

@@ -45,6 +45,7 @@ export type DictationSnapshot = {
 };
 
 export type DictationOptions = {
+  readCosts?(): import("./costs").VoiceCosts | undefined;
   /** Reads the settings that matter at the moment a run starts. */
   readConfig(): {
     continuous?: boolean;
@@ -250,7 +251,10 @@ export class DictationController {
       this.abortRun();
       this.fail(mapSpeechError(event.error));
     };
+    const costs = this.options.readCosts?.();
+    const started = performance.now();
     recognition.onend = () => {
+      costs?.clip("browser", Math.round(performance.now() - started));
       if (signal.aborted) return;
       this.driver = null;
       if (this.listening) {
@@ -341,14 +345,18 @@ export class DictationController {
 
   private queueClip(handle: CaptureHandle, engine: "whisperWeb" | "whisperServer", speech: boolean, release: boolean) {
     const signal = this.run!.signal;
+    const elapsed = Math.round(performance.now() - (handle.startedAt ?? performance.now()));
+    // The active composer may change while this clip waits for transcription.
+    const costs = this.options.readCosts?.();
     const recording = stopCapture(handle, release);
     // Keep commands behind earlier drafts even if the network is slow.
     this.pending = this.pending.then(async () => {
       const blob = await recording;
       if (!speech || !blob || signal.aborted) return;
       const text = engine === "whisperServer"
-        ? await transcribeViaServer(blob, `recording.${handle.ext}`, signal)
+        ? await transcribeViaServer(blob, `recording.${handle.ext}`, signal, model => costs?.clip(model, elapsed))
         : await this.transcribeLocally(blob, signal);
+      if (engine === "whisperWeb") costs?.clip("local-whisper", elapsed);
       if (!signal.aborted) this.deliver(text);
     }).catch(error => {
       if (signal.aborted) return;

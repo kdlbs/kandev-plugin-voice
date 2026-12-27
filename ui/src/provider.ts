@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { host } from "./host";
-import type { RealtimeModel } from "./settings";
+import type { CallModel } from "./settings";
 
 type Status = "ready" | "missing-key" | "untested" | "testing" | "failed";
 const listeners = new Set<() => void>();
 
-async function check(model: RealtimeModel, test: boolean): Promise<Status> {
+async function check(model: CallModel, test: boolean): Promise<Status> {
   const { api, context } = host();
   const workspaceId = context?.getActiveWorkspaceId() || context?.getWorkspaceIds()[0];
   if (!workspaceId || !api.invokeAction) return "failed";
@@ -30,10 +30,10 @@ async function check(model: RealtimeModel, test: boolean): Promise<Status> {
   }
 }
 
-export function useProvider(model: RealtimeModel, enabled = true) {
+export function useProvider(model: CallModel, enabled = true) {
   const generation = useRef(0);
   const ownRefresh = useRef<() => void>(undefined);
-  const [result, setResult] = useState<{model: RealtimeModel; status: Status}>();
+  const [result, setResult] = useState<{model: CallModel; status: Status}>();
   useEffect(() => {
     if (!enabled) return;
 

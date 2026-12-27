@@ -2,10 +2,11 @@ import { useProvider } from "./provider";
 import { useLayoutEffect, useRef } from "react";
 import { CoordinatorVoiceAction } from "./coordinator-action";
 import { host, type NativeVoiceActions, type PluginConversationVoiceActivity, type PluginComposerSlotProps, type PluginHostApi } from "./host";
-import type { VoiceSettings } from "./settings";
+import { DRAFT_MODEL, type VoiceSettings } from "./settings";
 import { stockConversationVoice } from "./stock-conversation";
 
 type Props = {
+  composer: PluginComposerSlotProps["composer"];
   taskId: string;
   sessionId: string;
   followTasks: boolean;
@@ -24,6 +25,7 @@ function renderVoice(props: Props, actions: NativeVoiceActions) {
       voice={props.settings.coordinatorVoice}
       spokenReplies={props.settings.spokenReplies}
       followTasks={props.followTasks}
+      draft={props.settings.draftBeforeSending ? props.composer : undefined}
       model={props.settings.realtimeModel}
     />
   );
@@ -67,9 +69,9 @@ export function ChatVoiceAction({
   const pluginHost = host();
   const invoke = pluginHost.api.invokeAction;
   const eligible = !!invoke && !!taskId && !!activeSessionId && (surface === "task-chat" || surface === "quick-chat");
-  const provider = useProvider(settings.realtimeModel, eligible);
+  const provider = useProvider(settings.draftBeforeSending ? DRAFT_MODEL : settings.realtimeModel, eligible);
   if (!eligible || provider.status !== "ready") return null;
-  const props = { followTasks: surface === "task-chat", taskId, sessionId: activeSessionId, disabled, touch: presentation === "mobile", settings };
+  const props = { composer: composer.composer, followTasks: surface === "task-chat", taskId, sessionId: activeSessionId, disabled, touch: presentation === "mobile", settings };
   const actions = stockConversationVoice(
     invoke.bind(pluginHost.api), taskId, activeSessionId, composer.composer.interrupt?.bind(composer.composer),
   );

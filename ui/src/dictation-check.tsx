@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { VoiceCosts } from "./costs";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ResolvedEngine } from "./capabilities";
 import { IconMicrophone, IconPlayerStopFilled } from "./icons";
 import { formatApproxSize, whisperModelConfig } from "./models";
@@ -54,6 +55,7 @@ export function DictationCheck({
   }, []);
   const [speechError, setSpeechError] = useState("");
   const { snapshot, start, stop, cancel } = useDictation({
+    costs: useMemo(() => new VoiceCosts({}), []),
     runScope: "settings-test",
     testEngine: engine,
     onCapture,
