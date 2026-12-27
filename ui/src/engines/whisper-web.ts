@@ -54,6 +54,8 @@ export class WhisperWebClient {
   async transcribe(blob: Blob, language?: string): Promise<string> {
     if (!this.ready || !this.worker) throw new Error("WhisperWebClient: not initialized");
     const audio = await blobToWhisperFloat32(blob);
+    // Whisper can generate plausible words from a muted audio stream.
+    if (!audio.some(sample => Math.abs(sample) > 0.0001)) return "";
     const text = await this.send({ type: "transcribe", audio, language }, [audio.buffer]);
     return text ?? "";
   }

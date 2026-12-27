@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, resetSettingsStore, SETTINGS_KEY, SETTINGS_SCOPE_ID } from "./settings";
 import { resetRelayProbe } from "./use-dictation";
 import { VoiceSettingsPage, type VoiceSettingsPageProps } from "./settings-page";
@@ -28,11 +28,12 @@ function Option({ value, children }: { value: string; children: ReactNode }) {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   resetSettingsStore();
   resetRelayProbe();
 });
 
-it("separates dictation from voice conversations and saves the advanced model choice", async () => {
+it("keeps dictation visible and groups the voice and Realtime model inside a disclosure", async () => {
   const host = installFakeHost({
     ui: {
       Label: "label", Switch: () => null,
@@ -43,17 +44,15 @@ it("separates dictation from voice conversations and saves the advanced model ch
   });
   render(createElement(VoiceSettingsPage));
   const dictation = await screen.findByRole("region", { name: "Dictation" });
-  const liveVoice = screen.getByRole("region", { name: "Voice conversations" });
   expect(within(dictation).getByLabelText("Language")).toBeTruthy();
-  expect(within(dictation).queryByLabelText("Dictation engine")).toBeNull();
+  expect(within(dictation).getByLabelText("Dictation engine")).toBeTruthy();
+  const conversations = screen.getByText("Voice conversations");
+  expect(conversations.closest("details")?.open).toBe(false);
+  fireEvent.click(conversations);
+  const liveVoice = screen.getByRole("region", { name: "OpenAI Realtime" });
   expect(within(liveVoice).getByLabelText("Voice").textContent).toBe("marin");
-
-  fireEvent.click(screen.getByText("Advanced"));
-  const advanced = screen.getByTestId("voice-plugin-advanced");
-  expect(advanced.hasAttribute("open")).toBe(true);
-  expect(within(advanced).getByLabelText("Dictation engine")).toBeTruthy();
-  expect(within(advanced).getByLabelText("OpenAI Realtime model").textContent).toBe("default");
-  fireEvent.click(within(advanced).getByRole("button", { name: "GPT-Realtime-2.1" }));
+  expect(within(liveVoice).getByLabelText("OpenAI Realtime model").textContent).toBe("default");
+  fireEvent.click(within(liveVoice).getByRole("button", { name: "GPT-Realtime-2.1" }));
   await waitFor(() => expect(
     host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
   ).toMatchObject({ realtimeModel: "gpt-realtime-2.1", engine: "auto" }));
@@ -178,7 +177,7 @@ it("connects the select trigger to its help on the host row path", async () => {
   );
 });
 
-it("shows the selected engine explanation only with the Advanced selector", async () => {
+it("shows engine help inline and keeps recording preferences collapsed", async () => {
   installFakeHost({
     ui: {
       Label: "label", Switch: () => null,
@@ -187,11 +186,43 @@ it("shows the selected engine explanation only with the Advanced selector", asyn
       Alert: "div", AlertDescription: "p",
     },
   });
-
   render(createElement(VoiceSettingsPage));
-  const dictation = await screen.findByRole("region", { name: "Dictation" });
-  expect(within(dictation).queryByText(/Browser speech first, then/)).toBeNull();
+  expect(await screen.findByText(/Uses the first available engine/)).toBeTruthy();
+  expect(screen.getByText("Recording and shortcuts").closest("details")?.open).toBe(false);
+  expect(screen.queryByText(/Ask an administrator/)).toBeNull();
+});
 
-  fireEvent.click(screen.getByText("Advanced"));
-  expect(screen.getAllByText(/Browser speech first, then/)).toHaveLength(1);
+it("checks Realtime signaling only on request without asking for microphone access", async () => {
+  const close = vi.fn();
+  const offer = vi.fn(async () => ({sdp: "v=0\r\n"}));
+  vi.stubGlobal("RTCPeerConnection", class {
+    createOffer = offer;
+    addTransceiver = vi.fn();
+    createDataChannel = vi.fn();
+    close = close;
+  });
+  const host = installFakeHost({
+    context: { getActiveWorkspaceId: () => "workspace", getWorkspaceIds: () => [] },
+    ui: {
+      Label: "label", Switch: () => null,
+      Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
+      SelectValue: () => useContext(SelectContext).value,
+      Alert: "div", AlertDescription: "p",
+    },
+  });
+  host.api.invokeAction = vi.fn().mockResolvedValueOnce({status: "untested"}).mockResolvedValue({status: "ready"});
+  try {
+    render(createElement(VoiceSettingsPage));
+    fireEvent.click(screen.getByText("Voice conversations"));
+    const button = await screen.findByRole("button", {name: "Test connection"});
+    expect(offer).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByText(/Connected. Talk to agent is available/)).toBeTruthy();
+    expect(host.api.invokeAction).toHaveBeenLastCalledWith("voice.provider", {
+      workspaceId: "workspace", body: {sdp: "v=0\r\n", model: undefined},
+    });
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

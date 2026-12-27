@@ -500,17 +500,19 @@ describe("Voice composer Action compatibility", () => {
 });
 
 describe("stock conversation voice action", () => {
-  it("uses the same composer slot as dictation when a stock task session is available", () => {
+  it("only exposes Talk to agent for a tested provider and an open session", async () => {
     const props = makeSlotProps();
     const { rerender } = renderAction(props);
     expect(screen.queryByTestId("voice-plugin-chat-voice")).toBeNull();
-    fakeHost.api.invokeAction = vi.fn();
+    fakeHost.context = { getActiveWorkspaceId: () => "workspace", getWorkspaceIds: () => [] };
+    fakeHost.api.invokeAction = vi.fn().mockResolvedValue({status: "ready"});
     rerender(React.createElement(VoiceComposerAction, {
       slotProps: { ...props, activeSessionId: null },
     }));
     expect(screen.queryByTestId("voice-plugin-chat-voice")).toBeNull();
     rerender(React.createElement(VoiceComposerAction, { slotProps: { ...props } }));
-    expect(screen.getByRole("button", { name: "Talk to agent" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Talk to agent" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Talk to agent" })).toBeTruthy();
     expect(screen.getByTestId("voice-plugin-button")).toBeTruthy();
     rerender(React.createElement(VoiceComposerAction, { slotProps: {
       ...props, surface: "new-session",
@@ -518,4 +520,21 @@ describe("stock conversation voice action", () => {
     expect(screen.queryByTestId("voice-plugin-chat-voice")).toBeNull();
     expect(screen.getByTestId("voice-plugin-button")).toBeTruthy();
   });
+});
+
+
+it("only submits on a standalone send command and follows a task switch", async () => {
+  const first = makeSlotProps();
+  const second = makeSlotProps({ taskId: "task-2", activeSessionId: "session-2" });
+  const view = renderAction(first);
+  fireEvent.click(screen.getByTestId("voice-plugin-button"));
+  actionHarness.onTranscript("Maybe say Kandev, send later.");
+  expect(first.composer.submit).not.toHaveBeenCalled();
+  await act(async () => view.rerender(React.createElement(VoiceComposerAction, { slotProps: second })));
+  expect(actionHarness.start).toHaveBeenCalledTimes(2);
+  actionHarness.onTranscript("Fix the sidebar");
+  actionHarness.onTranscript("Kandev, send.");
+  expect(second.composer.insertText).toHaveBeenCalledExactlyOnceWith("Fix the sidebar");
+  expect(second.composer.submit).toHaveBeenCalledOnce();
+  expect(first.composer.submit).not.toHaveBeenCalled();
 });

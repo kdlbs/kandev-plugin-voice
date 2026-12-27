@@ -47,16 +47,25 @@ export async function startCapture(
     for (const track of stream.getTracks()) track.stop();
     return null;
   }
-  const recorder = new MediaRecorder(
-    stream,
-    mime ? { mimeType: mime } : undefined,
-  );
-  const chunks: Blob[] = [];
-  recorder.addEventListener("dataavailable", (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  });
-  recorder.start();
-  return { stream, recorder, chunks, mime, ext };
+  return recordClip(stream, mime, ext);
+}
+
+export function recordClip(stream: MediaStream, mime: string, ext: string): CaptureHandle {
+  try {
+    const recorder = new MediaRecorder(
+      stream,
+      mime ? { mimeType: mime } : undefined,
+    );
+    const chunks: Blob[] = [];
+    recorder.addEventListener("dataavailable", (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    });
+    recorder.start();
+    return { stream, recorder, chunks, mime, ext };
+  } catch (error) {
+    stream.getTracks().forEach(track => track.stop());
+    throw error;
+  }
 }
 
 /** Releases the microphone. Always call this, including on cancel. */
@@ -66,10 +75,10 @@ export function teardownCapture(handle: CaptureHandle | null): void {
 }
 
 /** Stops recording and resolves the recorded blob, or null if nothing landed. */
-export function stopCapture(handle: CaptureHandle): Promise<Blob | null> {
+export function stopCapture(handle: CaptureHandle, release = true): Promise<Blob | null> {
   return new Promise((resolve) => {
     if (handle.recorder.state === "inactive") {
-      teardownCapture(handle);
+      if (release) teardownCapture(handle);
       resolve(null);
       return;
     }
@@ -79,11 +88,41 @@ export function stopCapture(handle: CaptureHandle): Promise<Blob | null> {
         const type = handle.recorder.mimeType || handle.mime || "audio/webm";
         const blob =
           handle.chunks.length > 0 ? new Blob(handle.chunks, { type }) : null;
-        teardownCapture(handle);
+        if (release) teardownCapture(handle);
         resolve(blob);
       },
       { once: true },
     );
     handle.recorder.stop();
   });
+}
+
+// Split at a pause while retaining the same stream. Rotate silent clips too,
+// so a long thinking pause cannot accumulate an unbounded recording.
+export function watchPauses(stream: MediaStream, split: (speech: boolean) => void) {
+  const context = new AudioContext();
+  const analyser = context.createAnalyser();
+  context.createMediaStreamSource(stream).connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  let start = performance.now();
+  let lastSpeech: number | undefined;
+  let sampled = false;
+  const timer = setInterval(() => {
+    if (context.state !== "running") return;
+    sampled = true;
+    analyser.getFloatTimeDomainData(samples);
+    const now = performance.now();
+    const rms = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+    if (rms > 0.012) lastSpeech = now;
+    if ((lastSpeech !== undefined && now - lastSpeech >= 900) || now - start > 30000) {
+      split(lastSpeech !== undefined);
+      start = now;
+      lastSpeech = undefined;
+    }
+  }, 50);
+  return () => {
+    clearInterval(timer);
+    void context.close();
+    return lastSpeech !== undefined || !sampled;
+  };
 }

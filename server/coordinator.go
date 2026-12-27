@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"log"
@@ -205,4 +206,44 @@ func buildCoordinatorCall(offer []byte, model string) (io.Reader, string, error)
 
 func hasSDPVersion(body []byte) bool {
 	return bytes.HasPrefix(body, []byte("v=0\r\n")) || bytes.HasPrefix(body, []byte("v=0\n"))
+}
+
+// A settings test uses the same signaling endpoint as a call, with no microphone.
+// Remember only successful checks for this operator and configuration lifetime.
+func (p *voicePlugin) provider(ctx context.Context, actor string, raw []byte) *pluginsdk.PluginActionResponse {
+	var request struct {
+		Model string
+		SDP   string
+	}
+	if json.Unmarshal(raw, &request) != nil || p.Host() == nil {
+		return voiceActionResponse(http.StatusBadRequest, "invalid")
+	}
+	config, err := p.Host().GetConfig(ctx)
+	if err != nil {
+		return voiceActionResponse(http.StatusServiceUnavailable, "unavailable")
+	}
+	model, status := realtimeModel(request.Model, config["openai_realtime_model"])
+	if status != http.StatusOK {
+		return voiceActionResponse(status, "invalid-model")
+	}
+	id := [2]string{actor, model}
+	key := modeAPIKey(config, "openai_realtime_api_key")
+	if key == "" {
+		p.testedProviders.Delete(id)
+		return voiceActionResponse(http.StatusOK, "missing-key")
+	}
+	digest := sha256.Sum256([]byte(key))
+	if request.SDP == "" {
+		if saved, ok := p.testedProviders.Load(id); ok && saved == digest {
+			return voiceActionResponse(http.StatusOK, "ready")
+		}
+		return voiceActionResponse(http.StatusOK, "untested")
+	}
+	p.testedProviders.Delete(id)
+	result := p.handleCoordinatorSDP(ctx, raw)
+	if result.Status != http.StatusOK {
+		return result
+	}
+	p.testedProviders.Store(id, digest)
+	return voiceActionResponse(http.StatusOK, "ready")
 }

@@ -7,8 +7,10 @@
  * `plugin-settings` slot with local structural styles.
  */
 import { useEffect, useState } from "react";
+import { useProvider } from "./provider";
 import { host } from "./host";
-import { detectVoiceCapabilities } from "./capabilities";
+import { DictationCheck } from "./dictation-check";
+import { detectVoiceCapabilities, resolveActiveEngine } from "./capabilities";
 import { LANGUAGE_OPTIONS } from "./languages";
 import { formatApproxSize, WHISPER_WEB_MODELS } from "./models";
 import { t, type StringKey } from "./strings";
@@ -183,7 +185,7 @@ function SettingsRowView({
   );
 }
 
-type SelectOption<T extends string> = { value: T; label: string };
+type SelectOption<T extends string> = { value: T; label: string; disabled?: boolean };
 
 function SelectField<T extends string>({
   id,
@@ -213,7 +215,7 @@ function SelectField<T extends string>({
           value={selected}
           onValueChange={(value: string) => {
             const option = options.find((item) => item.value === value);
-            if (option) onChange(option.value);
+            if (option && !option.disabled) onChange(option.value);
           }}
         >
           <SelectTrigger
@@ -226,7 +228,12 @@ function SelectField<T extends string>({
           </SelectTrigger>
           <SelectContent>
             {options.map((option) => (
-              <SelectItem key={option.value} value={option.value} className="kv-cursor-pointer">
+              <SelectItem
+                key={option.value}
+                value={option.value}
+                disabled={option.disabled}
+                className="kv-cursor-pointer"
+              >
                 {option.label}
               </SelectItem>
             ))}
@@ -330,6 +337,14 @@ function DictationSection({
   const coarsePointer = useCoarsePointer();
   const relayAvailable = useServerRelayAvailable();
   const caps = detectVoiceCapabilities();
+  const engines = engineOptions(relayAvailable);
+  const selected = engines.find((option) => option.value === settings.engine)!;
+  const engineHelp = t(selected.helpKey);
+  const engine = selected.available
+    ? resolveActiveEngine(settings.engine, caps, relayAvailable === true)
+    : null;
+  const whisperAvailable = engine === "whisperWeb";
+  const secure = window.isSecureContext !== false;
 
   return (
     <Section
@@ -346,89 +361,165 @@ function DictationSection({
         onChange={(language) => save({ language })}
       />
 
-      {coarsePointer ? (
+      <SelectField<VoiceEngine>
+        id="voice-plugin-engine"
+        label={t("settingsEngineLabel")}
+        help={engineHelp}
+        selected={settings.engine}
+        options={engines.map((engine) => ({
+          value: engine.value,
+          disabled: !engine.available,
+          label: t(engine.labelKey) + (engine.available ? "" : ` (${t("settingsEngineUnavailable")})`),
+        }))}
+        onChange={(engine) => save({ engine })}
+      />
+      {whisperAvailable && (
+        <SelectField<WhisperWebModelSize>
+          id="voice-plugin-model"
+          label={t("settingsModelLabel")}
+          help={t("settingsModelHelp")}
+          selected={settings.whisperWebModel}
+          options={Object.values(WHISPER_WEB_MODELS).map((model) => ({
+            value: model.size,
+            label: t("settingsModelOption", {
+              label: model.label,
+              size: formatApproxSize(model.approxBytes),
+            }),
+          }))}
+          onChange={(whisperWebModel) => save({ whisperWebModel })}
+        />
+      )}
+
+      {secure &&
+        (engine ? (
+          <DictationCheck
+            key={[settings.engine, engine, settings.language, settings.whisperWebModel].join(":")}
+            touch={coarsePointer}
+            engine={engine}
+            settings={settings}
+          />
+        ) : (
+          <p role="status" className="kv-note" data-testid="voice-plugin-no-engine">
+            {settings.engine === "whisperServer" && relayAvailable !== true
+              ? t(relayAvailable === null ? "testProbing" : "settingsRelayUnconfigured")
+              : t(settings.engine === "auto" ? "settingsNoEngine" : "testUnavailable")}
+          </p>
+        ))}
+
+      <details className="kv-fold">
+        <summary style={{ minHeight: coarsePointer ? 44 : 28 }}>{t("settingsRecording")}</summary>
+        {coarsePointer ? (
+          <SettingsRowView
+            label={t("settingsActivationLabel")}
+            description={t("settingsTouchModeHelp")}
+            testId="voice-plugin-touch-mode"
+            control={<span className="kv-settings-value">{t("settingsActivationToggle")}</span>}
+          />
+        ) : (
+          <SelectField<VoiceActivationMode>
+            id="voice-plugin-mode"
+            label={t("settingsActivationLabel")}
+            help={t("settingsActivationHelp")}
+            selected={settings.mode}
+            options={[
+              { value: "toggle", label: t("settingsActivationToggle") },
+              { value: "hold", label: t("settingsActivationHold") },
+            ]}
+            onChange={(mode) => save({ mode })}
+          />
+        )}
+
+        <SwitchRow
+          id="voice-plugin-auto-send"
+          testId="voice-plugin-auto-send"
+          label={t("settingsAutoSendLabel")}
+          help={t("settingsAutoSendHelp")}
+          checked={settings.autoSend}
+          onChange={(autoSend) => save({ autoSend })}
+        />
+
         <SettingsRowView
-          label={t("settingsActivationLabel")}
-          description={t("settingsTouchModeHelp")}
-          testId="voice-plugin-touch-mode"
-          control={<span className="kv-settings-value">{t("settingsActivationToggle")}</span>}
+          label={t("settingsShortcutLabel")}
+          description={t("settingsShortcutHelp")}
+          testId="voice-plugin-shortcut-row"
+          control={
+            shortcutLink ? (
+              <a
+                className="kv-link"
+                href={shortcutLink.href}
+                onClick={shortcutLink.onClick}
+                data-testid="voice-plugin-shortcut-link"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  minHeight: coarsePointer ? 44 : 28,
+                  paddingInline: "0.25rem",
+                }}
+              >
+                {t("settingsShortcutAction")}
+              </a>
+            ) : (
+              <span className="kv-help">{t("settingsShortcutFallback")}</span>
+            )
+          }
         />
-      ) : (
-        <SelectField<VoiceActivationMode>
-          id="voice-plugin-mode"
-          label={t("settingsActivationLabel")}
-          help={t("settingsActivationHelp")}
-          selected={settings.mode}
-          options={[
-            { value: "toggle", label: t("settingsActivationToggle") },
-            { value: "hold", label: t("settingsActivationHold") },
-          ]}
-          onChange={(mode) => save({ mode })}
-        />
-      )}
-
-      <SwitchRow
-        id="voice-plugin-auto-send"
-        testId="voice-plugin-auto-send"
-        label={t("settingsAutoSendLabel")}
-        help={t("settingsAutoSendHelp")}
-        checked={settings.autoSend}
-        onChange={(autoSend) => save({ autoSend })}
-      />
-
-      <SettingsRowView
-        label={t("settingsShortcutLabel")}
-        description={t("settingsShortcutHelp")}
-        testId="voice-plugin-shortcut-row"
-        control={
-          shortcutLink ? (
-            <a
-              className="kv-link"
-              href={shortcutLink.href}
-              onClick={shortcutLink.onClick}
-              data-testid="voice-plugin-shortcut-link"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                minHeight: "2.75rem",
-                paddingInline: "0.25rem",
-              }}
-            >
-              {t("settingsShortcutAction")}
-            </a>
-          ) : (
-            <span className="kv-help">{t("settingsShortcutFallback")}</span>
-          )
-        }
-      />
-
-      {!caps.audioCapture && !caps.webSpeech && (
-        <p className="kv-note" data-testid="voice-plugin-no-engine">
-          {t("settingsNoEngine")}
-        </p>
-      )}
-      {relayAvailable === false && (
-        <p className="kv-note" data-testid="voice-plugin-relay-note">
-          {t("settingsRelayUnconfigured")}
-        </p>
-      )}
+      </details>
     </Section>
   );
 }
 
+function ProviderTest({ model }: { model: RealtimeModel }) {
+  const { status, test } = useProvider(model);
+  const touch = useCoarsePointer();
+  return (
+    <div className="kv-provider-check">
+      <button
+        type="button"
+        className="kv-test-provider"
+        style={{ minHeight: touch ? 44 : 28 }}
+        onClick={test}
+        disabled={status === "testing"}
+      >
+        {t("testConnection")}
+      </button>
+      <span role="status">
+        {
+          {
+            ready: t("providerReady"),
+            "missing-key": t("providerMissing"),
+            untested: t("providerUntested"),
+            testing: t("providerTesting"),
+            failed: t("providerFailed"),
+          }[status]
+        }
+      </span>
+    </div>
+  );
+}
+
 function VoiceConversationsSection({
+  admin,
   settings,
   save,
 }: {
+  admin: boolean;
   settings: VoiceSettings;
   save: (patch: Parameters<typeof updateSettings>[0]) => void;
 }) {
   return (
     <Section
       id="voice-conversations"
-      title={t("settingsVoiceConversationsTitle")}
+      title={t("settingsRealtimeConnectionLabel")}
       description={t("settingsVoiceConversationsDescription")}
     >
+      <SelectField<RealtimeModel>
+        id="voice-plugin-realtime-model"
+        label={t("settingsRealtimeModelLabel")}
+        help={t("settingsRealtimeModelHelp")}
+        selected={settings.realtimeModel}
+        options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
+        onChange={(realtimeModel) => save({ realtimeModel })}
+      />
       <SelectField<RealtimeVoice>
         id="voice-plugin-coordinator-voice"
         label={t("settingsCoordinatorVoiceLabel")}
@@ -441,91 +532,10 @@ function VoiceConversationsSection({
         onChange={(coordinatorVoice) => save({ coordinatorVoice })}
       />
       <p className="kv-help" data-testid="voice-plugin-realtime-provider">
-        {t("settingsRealtimeConnectionLabel")}: {t("settingsRealtimeGuidance")}
+        {t("settingsRealtimeGuidance")}
       </p>
+      {admin && <ProviderTest key={settings.realtimeModel} model={settings.realtimeModel} />}
     </Section>
-  );
-}
-
-function AdvancedSection({
-  settings,
-  save,
-  relayAvailable,
-}: {
-  settings: VoiceSettings;
-  save: (patch: Parameters<typeof updateSettings>[0]) => void;
-  relayAvailable: boolean | null;
-}) {
-  const engines = engineOptions(relayAvailable);
-  const caps = detectVoiceCapabilities();
-  const whisperAvailable =
-    settings.engine === "whisperWeb" || (settings.engine === "auto" && caps.whisperWeb);
-  const activeEngine = engines.find((engine) => engine.value === settings.engine);
-
-  const engineHelp = activeEngine
-    ? t(activeEngine.helpKey, { size: formatApproxSize(WHISPER_WEB_MODELS.base.approxBytes) })
-    : t("settingsEngineHelp");
-
-  return (
-    <details
-      className="kv-advanced"
-      data-testid="voice-plugin-advanced"
-      style={{ borderTop: "1px solid var(--border)", paddingTop: "1rem" }}
-    >
-      <summary
-        className="kv-advanced__summary"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          minHeight: "2.75rem",
-          cursor: "pointer",
-          fontWeight: 600,
-        }}
-      >
-        {t("settingsAdvanced")}
-      </summary>
-      <div
-        className="kv-advanced__body"
-        style={{ display: "grid", gap: "1rem", paddingTop: "0.75rem" }}
-      >
-        <SelectField<VoiceEngine>
-          id="voice-plugin-engine"
-          label={t("settingsEngineLabel")}
-          help={engineHelp}
-          selected={settings.engine}
-          options={engines.map((engine) => ({
-            value: engine.value,
-            label:
-              t(engine.labelKey) + (engine.available ? "" : ` (${t("settingsEngineUnavailable")})`),
-          }))}
-          onChange={(engine) => save({ engine })}
-        />
-        {whisperAvailable && (
-          <SelectField<WhisperWebModelSize>
-            id="voice-plugin-model"
-            label={t("settingsModelLabel")}
-            help={t("settingsModelHelp")}
-            selected={settings.whisperWebModel}
-            options={Object.values(WHISPER_WEB_MODELS).map((model) => ({
-              value: model.size,
-              label: t("settingsModelOption", {
-                label: model.label,
-                size: formatApproxSize(model.approxBytes),
-              }),
-            }))}
-            onChange={(whisperWebModel) => save({ whisperWebModel })}
-          />
-        )}
-        <SelectField<RealtimeModel>
-          id="voice-plugin-realtime-model"
-          label={t("settingsRealtimeModelLabel")}
-          help={t("settingsRealtimeModelHelp")}
-          selected={settings.realtimeModel}
-          options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
-          onChange={(realtimeModel) => save({ realtimeModel })}
-        />
-      </div>
-    </details>
   );
 }
 
@@ -535,9 +545,9 @@ export type VoiceSettingsPageProps = {
 
 export function VoiceSettingsPage(props?: VoiceSettingsPageProps) {
   const slotProps = props?.slotProps;
+  const touch = useCoarsePointer();
   const { Alert, AlertDescription } = ui();
   const settings = useVoiceSettings();
-  const relayAvailable = useServerRelayAvailable();
   const [secureContext, setSecureContext] = useState(true);
 
   useEffect(() => {
@@ -569,13 +579,23 @@ export function VoiceSettingsPage(props?: VoiceSettingsPageProps) {
         onChange={(enabled) => save({ enabled })}
       />
 
-      <DictationSection
-        settings={settings}
-        save={save}
-        shortcutLink={slotProps?.shortcutLink?.("toggle-dictation") ?? null}
-      />
-      <VoiceConversationsSection settings={settings} save={save} />
-      <AdvancedSection settings={settings} save={save} relayAvailable={relayAvailable} />
+      {settings.enabled && (
+        <>
+          <DictationSection
+            settings={settings}
+            save={save}
+            shortcutLink={slotProps?.shortcutLink?.("toggle-dictation") ?? null}
+          />
+          <details className="kv-fold">
+            <summary style={{ minHeight: touch ? 44 : 28 }}>{t("settingsVoiceConversationsTitle")}</summary>
+            <VoiceConversationsSection
+              admin={slotProps?.isAdministrator ?? true}
+              settings={settings}
+              save={save}
+            />
+          </details>
+        </>
+      )}
     </div>
   );
 }

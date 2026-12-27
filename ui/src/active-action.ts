@@ -1,3 +1,4 @@
+import { maybeHost } from "./host";
 /**
  * Routes the dictation keyboard shortcut to one composer.
  *
@@ -15,19 +16,31 @@ export type RegisteredAction = {
   /** False while the action is disabled or its engine is unavailable. */
   usable: () => boolean;
   toggle: () => void;
+  resume?: () => void;
+  cancel?: () => void;
+  surface?: string;
+  taskId?: string | null;
+  sessionId?: string | null;
 };
 
 const actions: RegisteredAction[] = [];
 
 export function registerAction(action: RegisteredAction): () => void {
   actions.push(action);
+  queueMicrotask(followFocus);
   return () => {
     const index = actions.indexOf(action);
     if (index >= 0) actions.splice(index, 1);
+    if (owner === action) {
+      owner = undefined;
+      queueMicrotask(followFocus);
+    }
   };
 }
 
 export function resetActions(): void {
+  owner?.cancel?.();
+  stopFollowing();
   actions.length = 0;
 }
 
@@ -51,7 +64,15 @@ function ancestorDistance(element: HTMLElement | null, target: Element): number 
 
 /** Exposed for tests; production code goes through `toggleFocusedAction`. */
 export function selectTargetAction(activeElement: Element | null): RegisteredAction | null {
-  const usable = actions.filter((action) => action.usable());
+  const visible = actions.filter(({ element }) =>
+    element?.isConnected && !element.closest('[hidden], [inert], [aria-hidden="true"]') &&
+    (typeof element.checkVisibility !== "function" || element.checkVisibility()));
+  const creation = visible.filter(action => action.surface === "task-create" || action.surface === "new-session");
+  const active = activeTask();
+  const candidates = creation.length ? creation : visible.filter(action =>
+    action.surface !== "task-chat" || !active?.activeTaskId ||
+    (action.taskId === active.activeTaskId && (!active.activeSessionId || action.sessionId === active.activeSessionId)));
+  const usable = candidates.filter(action => action.usable());
   if (usable.length === 0) return null;
 
   if (activeElement) {
@@ -79,4 +100,65 @@ export function toggleFocusedAction(): boolean {
   if (!target) return false;
   target.toggle();
   return true;
+}
+
+// Keep the user's toggle across composer replacements, never the audio. Each
+// composer owns its own controller, so old callbacks cannot cross a handoff.
+function activeTask() {
+  const state = maybeHost()?.store.getState() as { tasks?: { activeTaskId?: string; activeSessionId?: string } } | undefined;
+  return state?.tasks;
+}
+
+let unsubscribe: (() => void) | undefined;
+let following = false;
+let owner: RegisteredAction | undefined;
+let expiry: ReturnType<typeof setTimeout> | undefined;
+
+export function stopFollowing() {
+  unsubscribe?.();
+  unsubscribe = undefined;
+  following = false;
+  owner = undefined;
+  clearTimeout(expiry);
+  document.removeEventListener("focusin", followFocus);
+  document.removeEventListener("visibilitychange", onVisibility);
+}
+
+function onVisibility() {
+  if (!document.hidden) return;
+  owner?.cancel?.();
+  stopFollowing();
+}
+
+export function followAction(action: RegisteredAction) {
+  if (owner !== action) owner?.cancel?.();
+  clearTimeout(expiry);
+  let previous = activeTask();
+  unsubscribe ??= maybeHost()?.store.subscribe(() => {
+    const next = activeTask();
+    if (previous?.activeTaskId !== next?.activeTaskId || previous?.activeSessionId !== next?.activeSessionId) {
+      previous = next;
+      queueMicrotask(followFocus);
+    }
+  });
+  following = true;
+  owner = action;
+  document.addEventListener("focusin", followFocus);
+  document.addEventListener("visibilitychange", onVisibility);
+}
+
+function followFocus() {
+  if (!following) return;
+  const target = selectTargetAction(document.activeElement);
+  if (target === owner) return;
+  owner?.cancel?.();
+  owner = undefined;
+  clearTimeout(expiry);
+  if (!target?.resume) {
+    // Allow time for a sidebar navigation to mount the replacement chat.
+    expiry = setTimeout(stopFollowing, 5000);
+    return;
+  }
+  owner = target;
+  target.resume();
 }

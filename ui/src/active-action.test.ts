@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { registerAction, resetActions, selectTargetAction, toggleFocusedAction } from "./active-action";
+import { followAction, registerAction, resetActions, selectTargetAction, toggleFocusedAction } from "./active-action";
 
 function mountAction(options: { usable?: boolean } = {}) {
   const container = document.createElement("div");
@@ -84,4 +84,23 @@ describe("toggleFocusedAction", () => {
     expect(toggleFocusedAction()).toBe(false);
     expect(action.toggle).not.toHaveBeenCalled();
   });
+});
+
+it("transfers listening into Create Task and back without two active recordings", async () => {
+  const mount = (surface: string) => {
+    const element = document.createElement("div");
+    document.body.appendChild(element);
+    const action = { element, surface, usable: () => true, toggle: vi.fn(), resume: vi.fn(), cancel: vi.fn() };
+    return {action, remove: registerAction(action)};
+  };
+  const chat = mount("task-chat");
+  followAction(chat.action);
+  const dialog = mount("task-create");
+  await Promise.resolve();
+  expect(chat.action.cancel).toHaveBeenCalledOnce();
+  expect(dialog.action.resume).toHaveBeenCalledOnce();
+  dialog.remove();
+  await Promise.resolve();
+  expect(chat.action.resume).toHaveBeenCalledOnce();
+  resetActions();
 });
