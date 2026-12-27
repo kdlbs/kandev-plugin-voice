@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0] - 2026-12-27
+
+### Changed
+
+- feat: keep dictation active across tasks and test voice settings (#12) (d78b99f)
+
+
 ## [0.4.0] - 2026-12-05
 
 ### Changed
