@@ -13,7 +13,7 @@ import {
   type SpeechRecognitionInstance,
 } from "./engines/web-speech";
 import {
-  startCapture,
+  startCapture, recordClip, watchPauses,
   stopCapture,
   teardownCapture,
   type CaptureHandle,
@@ -47,11 +47,14 @@ export type DictationSnapshot = {
 export type DictationOptions = {
   /** Reads the settings that matter at the moment a run starts. */
   readConfig(): {
+    continuous?: boolean;
+    localFallback?: boolean;
     engine: ResolvedEngine | null;
     language: string;
     whisperWebModel: WhisperWebModelSize;
   };
   onTranscript(text: string): void;
+  onFallback?(): void;
   onError?(error: VoiceError): void;
   /** Injected in tests; production uses the real worker-backed client. */
   createWhisperClient?(
@@ -88,6 +91,14 @@ export class DictationController {
   private whisper: WhisperWebClient | null = null;
   private whisperModel: WhisperWebModelSize | null = null;
   private disposed = false;
+  private listening = false;
+  private stopWatching?: () => boolean;
+  private pending = Promise.resolve();
+
+  // React StrictMode replays effect setup after cleanup on the same instance.
+  attach() {
+    this.disposed = false;
+  }
 
   constructor(private options: DictationOptions) {}
 
@@ -103,7 +114,8 @@ export class DictationController {
   /** Starts a run. A no-op unless currently idle, so a double tap cannot stack runs. */
   async start(): Promise<void> {
     if (this.disposed || this.snapshot.state !== "idle") return;
-    const { engine, language } = this.options.readConfig();
+    const { engine, language, continuous } = this.options.readConfig();
+    this.listening = !!continuous;
     if (!engine) {
       this.fail({ code: "unsupported", message: t("unavailableBrowser") });
       return;
@@ -119,8 +131,12 @@ export class DictationController {
 
   /** Ends a run and delivers its transcript. Safe to call when nothing is running. */
   async stop(): Promise<void> {
+    this.listening = false;
     const driver = this.driver;
-    if (!driver) return;
+    if (!driver) {
+      if (this.snapshot.state === "recording") this.cancel();
+      return;
+    }
     if (driver.kind === "webSpeech") {
       driver.recognition.stop();
       return;
@@ -182,6 +198,9 @@ export class DictationController {
   private abortRun(): void {
     const driver = this.driver;
     this.driver = null;
+    this.listening = false;
+    this.stopWatching?.();
+    this.stopWatching = undefined;
     this.run?.abort();
     this.run = null;
     if (!driver) return;
@@ -208,11 +227,35 @@ export class DictationController {
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
     recognition.lang = lang;
-    recognition.onresult = (event) =>
+    const signal = this.run!.signal;
+    const streaming = this.listening;
+    recognition.onresult = (event) => {
+      if (signal.aborted) return;
       collectFinalTranscripts(event, transcripts);
-    recognition.onerror = (event) => this.fail(mapSpeechError(event.error));
+      if (streaming) for (const phrase of transcripts.splice(0)) this.deliver(phrase);
+    };
+    recognition.onerror = (event) => {
+      if (signal.aborted || (this.listening && event.error === "no-speech")) return;
+      if (event.error === "network" && this.options.readConfig().localFallback) {
+        this.abortRun();
+        this.listening = streaming;
+        this.run = new AbortController();
+        this.options.onFallback?.();
+        void this.beginCapture("whisperWeb");
+        return;
+      }
+      this.abortRun();
+      this.fail(mapSpeechError(event.error));
+    };
     recognition.onend = () => {
+      if (signal.aborted) return;
       this.driver = null;
+      if (this.listening) {
+        setTimeout(() => {
+          if (!signal.aborted && this.listening) this.runWebSpeech(lang);
+        }, 250);
+        return;
+      }
       this.run = null;
       this.patch({ state: "idle" });
       this.deliver(transcripts.join(" "));
@@ -244,7 +287,21 @@ export class DictationController {
         teardownCapture(handle);
         return;
       }
-      this.driver = { kind: "capture", handle, engine };
+      const driver = { kind: "capture" as const, handle, engine };
+      this.driver = driver;
+      if (this.listening && typeof AudioContext !== "undefined") {
+        this.stopWatching = watchPauses(handle.stream, speech => {
+          if (this.driver !== driver) return;
+          const previous = driver.handle;
+          try {
+            driver.handle = recordClip(previous.stream, previous.mime, previous.ext);
+            this.queueClip(previous, engine, speech, false);
+          } catch (error) {
+            this.abortRun();
+            this.fail(mapMicError(error));
+          }
+        });
+      }
       this.patch({ state: "recording" });
     } catch (err) {
       if (
@@ -253,6 +310,7 @@ export class DictationController {
         this.snapshot.state !== "requesting"
       )
         return;
+      this.abortRun();
       this.fail(mapMicError(err));
     }
   }
@@ -268,35 +326,32 @@ export class DictationController {
     // late result must be judged against the signal of the run it came from.
     const signal = this.run?.signal ?? AbortSignal.abort();
     this.patch({ state: "processing" });
-    const blob = await stopCapture(driver.handle);
-    if (signal.aborted) return;
-    if (!blob) {
+    const speech = this.stopWatching?.() ?? true;
+    this.stopWatching = undefined;
+    await this.queueClip(driver.handle, driver.engine, speech, true);
+    if (!signal.aborted) {
       this.run = null;
       this.patch({ state: "idle" });
-      return;
     }
-    try {
-      const text =
-        driver.engine === "whisperServer"
-          ? await transcribeViaServer(
-              blob,
-              `recording.${driver.handle.ext}`,
-              signal,
-            )
-          : await this.transcribeLocally(blob, signal);
+  }
+
+  private queueClip(handle: CaptureHandle, engine: "whisperWeb" | "whisperServer", speech: boolean, release: boolean) {
+    const signal = this.run!.signal;
+    const recording = stopCapture(handle, release);
+    // Keep commands behind earlier drafts even if the network is slow.
+    this.pending = this.pending.then(async () => {
+      const blob = await recording;
+      if (!speech || !blob || signal.aborted) return;
+      const text = engine === "whisperServer"
+        ? await transcribeViaServer(blob, `recording.${handle.ext}`, signal)
+        : await this.transcribeLocally(blob, signal);
+      if (!signal.aborted) this.deliver(text);
+    }).catch(error => {
       if (signal.aborted) return;
-      this.run = null;
-      this.patch({ state: "idle" });
-      this.deliver(text);
-    } catch (err) {
-      if (signal.aborted) return;
-      this.run = null;
-      this.fail(
-        driver.engine === "whisperServer"
-          ? mapTranscribeError(err)
-          : mapWhisperError(err),
-      );
-    }
+      this.abortRun();
+      this.fail(engine === "whisperServer" ? mapTranscribeError(error) : mapWhisperError(error));
+    });
+    return this.pending;
   }
 
   private async transcribeLocally(

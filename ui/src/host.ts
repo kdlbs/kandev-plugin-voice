@@ -116,6 +116,7 @@ export interface PluginPersonalSettingsSlotProps {
 }
 
 export interface PluginHostApi {
+  context?: Pick<SdkHostApi["context"], "getActiveWorkspaceId" | "getWorkspaceIds">;
   pluginId: string;
   React: Record<string, unknown> & { createElement: unknown; Fragment: unknown };
   jsx: unknown;

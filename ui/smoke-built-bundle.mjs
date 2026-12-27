@@ -131,11 +131,12 @@ function hostFixture(withAction, withSettingsRow = false) {
     pluginId: "kandev-plugin-voice",
     React,
     jsx: React.createElement,
+    context: { getActiveWorkspaceId: () => "workspace" },
     store: { getState: () => ({}), subscribe: () => () => {} },
     api: {
       fetch: async () => new Response("{}", { status: 200 }),
       baseUrl: "https://voice-plugin.test",
-      invokeAction: async () => ({ status: "no-reply" }),
+      invokeAction: async key => ({ status: key === "voice.provider" ? "ready" : "no-reply" }),
     },
     ui,
     theme: "light",
@@ -229,6 +230,33 @@ for (const withAction of [true, false]) {
     assert.equal(Boolean(voice), surface === "task-chat" || surface === "quick-chat", "only stock session composers expose voice");
     assert.equal(components.has("chat-voice-actions"), false, "plugin does not register a custom host slot");
 
+    if (surface === "task-chat") {
+      const second = [];
+      let submissions = 0;
+      const next = {
+        ...slotProps, taskId: "next", activeSessionId: "next-session",
+        composer: {
+          ...composer,
+          insertText(text) { second.push(text); return { status: "inserted" }; },
+          async submit() { submissions++; return { status: "submitted" }; },
+        },
+      };
+      await act(async () => { await user.click(button); });
+      const previous = recognitions.at(-1);
+      await act(async () => {
+        root.render(React.createElement(components.get(slot), { slotProps: next }));
+      });
+      const current = recognitions.at(-1);
+      assert.notEqual(current, previous);
+      previous.transcript("Kandev send");
+      current.transcript("new draft");
+      assert.deepEqual(second, ["new draft"]);
+      assert.equal(submissions, 0);
+      current.transcript("Kandev, envia!");
+      assert.equal(submissions, 1);
+      assert.deepEqual(second, ["new draft"]);
+      await act(async () => { await user.click(button); });
+    }
     await act(async () => root.unmount());
     container.remove();
     registeredPlugin.destroy();

@@ -1,3 +1,4 @@
+import { useProvider } from "./provider";
 import { useLayoutEffect, useRef } from "react";
 import { CoordinatorVoiceAction } from "./coordinator-action";
 import { host, type NativeVoiceActions, type PluginConversationVoiceActivity, type PluginComposerSlotProps, type PluginHostApi } from "./host";
@@ -62,7 +63,9 @@ export function ChatVoiceAction({
   const { taskId, activeSessionId, surface, presentation, disabled } = composer;
   const pluginHost = host();
   const invoke = pluginHost.api.invokeAction;
-  if (!invoke || !taskId || !activeSessionId || (surface !== "task-chat" && surface !== "quick-chat")) return null;
+  const eligible = !!invoke && !!taskId && !!activeSessionId && (surface === "task-chat" || surface === "quick-chat");
+  const provider = useProvider(settings.realtimeModel, eligible);
+  if (!eligible || provider.status !== "ready") return null;
   const props = { taskId, sessionId: activeSessionId, disabled, touch: presentation === "mobile", settings };
   const actions = stockConversationVoice(
     invoke.bind(pluginHost.api), taskId, activeSessionId, composer.composer.interrupt?.bind(composer.composer),

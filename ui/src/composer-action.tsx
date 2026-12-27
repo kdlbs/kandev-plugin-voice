@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { IconLoader, IconMicrophone, IconPlayerStopFilled } from "./icons";
 import { host, type PluginComposerSlotProps } from "./host";
-import { registerAction } from "./active-action";
+import { registerAction, followAction, stopFollowing, type RegisteredAction } from "./active-action";
 import { ChatVoiceAction } from "./chat-voice-action";
 import type { PluginActionElement, PluginActionProps } from "@kdlbs/plugin-sdk";
 import { useDictation, useIsCoarsePointer, useVoiceSettings } from "./use-dictation";
@@ -282,6 +282,9 @@ function EnabledVoiceComposerAction(props: PluginComposerSlotProps) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const activePointerId = useRef<number | null>(null);
   const runScope = `${props.surface}:${props.taskId ?? ""}:${props.activeSessionId ?? ""}`;
+  const action = useRef<RegisteredAction | null>(null);
+  const effectiveMode = resolveEffectiveMode(settings.mode, coarse || props.presentation === "mobile");
+  const continuous = effectiveMode === "toggle" && !settings.autoSend;
   const currentRunScope = useRef(runScope);
   const activeRunScope = useRef<string | null>(null);
   const releaseActivePointer = useCallback(() => {
@@ -313,6 +316,13 @@ function EnabledVoiceComposerAction(props: PluginComposerSlotProps) {
     if (!transcriptScope || transcriptScope !== currentRunScope.current) return;
 
     const composer = composerRef.current;
+    const command = /^kan\s*dev[,.:!? -]+(?:send|enviar|envia)[.!?]*$/i.test(text.trim());
+    if (command && !autoSendRef.current) {
+      void composer.submit().then(result => {
+        if (result.status !== "submitted") host().toast.error(t("draftBlocked"));
+      });
+      return;
+    }
     const inserted = composer.insertText(text);
     if (inserted.status === "unavailable") {
       host().toast.error(t("errComposerGone"));
@@ -328,12 +338,14 @@ function EnabledVoiceComposerAction(props: PluginComposerSlotProps) {
   }, []);
 
   const onError = useCallback((error: VoiceError) => {
+    stopFollowing();
     // "No speech" is an ordinary outcome of a short press, not a failure.
     if (error.code === "no-speech") host().toast(error.message);
     else host().toast.error(error.message);
   }, []);
 
   const { supported, snapshot, start, stop, cancel } = useDictation({
+    continuous,
     onTranscript,
     onError,
     runScope,
@@ -356,37 +368,49 @@ function EnabledVoiceComposerAction(props: PluginComposerSlotProps) {
     if (props.disabled && (state === "recording" || state === "requesting")) cancelCurrentRun();
   }, [props.disabled, state, cancelCurrentRun]);
 
-  const effectiveMode = resolveEffectiveMode(settings.mode, coarse || props.presentation === "mobile");
   const toggle = useCallback(() => {
-    if (state === "idle") startInCurrentScope();
-    else if (state === "recording") stop();
-  }, [state, startInCurrentScope, stop]);
+    if (state === "idle") {
+      if (continuous && action.current) followAction(action.current);
+      startInCurrentScope();
+    } else if (state === "recording") {
+      stopFollowing();
+      stop();
+    }
+  }, [state, continuous, startInCurrentScope, stop]);
 
-  // The keyboard shortcut resolves its target at press time, so keep the
-  // registered entry pointed at the current closures.
   const usable = supported && !props.disabled;
-  const live = useRef({ toggle, usable });
-  useEffect(() => {
-    live.current = { toggle, usable };
+  const live = useRef({ toggle, startInCurrentScope, cancelCurrentRun });
+  useLayoutEffect(() => {
+    live.current = { toggle, startInCurrentScope, cancelCurrentRun };
   });
-  useEffect(
-    () =>
-      registerAction({
-        element: containerRef.current,
-        usable: () => live.current.usable,
-        toggle: () => live.current.toggle(),
-      }),
-    [],
-  );
+  useLayoutEffect(() => {
+    const entry: RegisteredAction = {
+      element: containerRef.current,
+      surface: props.surface,
+      taskId: props.taskId,
+      sessionId: props.activeSessionId,
+      usable: () => usable,
+      toggle: () => live.current.toggle(),
+      cancel: () => live.current.cancelCurrentRun(),
+      resume: continuous ? () => live.current.startInCurrentScope() : undefined,
+    };
+    action.current = entry;
+    const unregister = registerAction(entry);
+    return () => {
+      activeRunScope.current = null;
+      unregister();
+    };
+  }, [runScope, usable, continuous, props.surface]);
 
   const modelLabel = whisperModelConfig(settings.whisperWebModel).label;
   const tooltip = useMemo(() => {
     if (modelLoad.state === "loading") {
       return t("tooltipDownloading", { modelLabel, pct: percent(modelLoad.progress) });
     }
+    if (continuous && state === "recording") return t("tooltipFollowing");
     const base = t(TOOLTIP_KEY_BY_STATE[state]);
     return effectiveMode === "hold" && state === "idle" ? t("tooltipHold", { tooltip: base }) : base;
-  }, [modelLoad, modelLabel, state, effectiveMode]);
+  }, [modelLoad, modelLabel, state, effectiveMode, continuous]);
 
   if (!supported) {
     return (

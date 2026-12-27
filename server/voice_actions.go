@@ -74,6 +74,9 @@ func (s *voiceRequestStore) remove(id string) {
 
 func (p *voicePlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginActionRequest) (*pluginsdk.PluginActionResponse, error) {
 	scope := req.Context
+	if req.ActionKey == "voice.provider" && scope.ActorID != "" && scope.WorkspaceID != "" {
+		return p.provider(ctx, scope.ActorID, req.Body), nil
+	}
 	if scope.ActorID == "" || scope.WorkspaceID == "" || scope.TaskID == "" || scope.SessionID == "" {
 		return voiceActionResponse(http.StatusBadRequest, "unavailable"), nil
 	}

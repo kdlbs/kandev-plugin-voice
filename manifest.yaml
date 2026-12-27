@@ -33,6 +33,10 @@ capabilities:
 # Stock task actions validate task/session visibility. Requiring an instance
 # admin keeps voice writes from widening ordinary users' prompt permissions.
 actions:
+  - key: "voice.provider"
+    scope: "workspace"
+    access: "admin"
+    max_body_bytes: 131072
   - key: "voice.signal"
     scope: "task"
     access: "admin"

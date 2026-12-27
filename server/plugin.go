@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -29,7 +30,8 @@ const maxAudioBytes = 16 << 20
 type voicePlugin struct {
 	pluginsdk.UnimplementedPlugin
 
-	voiceRequests voiceRequestStore
+	voiceRequests   voiceRequestStore
+	testedProviders sync.Map
 
 	// httpClient is injected in tests. Production uses provider defaults.
 	httpClient *http.Client

@@ -10,7 +10,16 @@ the transcript at your cursor and manages the draft and submission.
 
 ![The kandev chat composer with the dictation button beside the native controls](docs/media/composer.png)
 
-Press it and it records; press again and the transcript lands at the caret.
+Press the microphone once to start dictating. With the default toggle mode
+and **Send after dictation** off, finished phrases appear at the caret.
+Pause as long as you like. Say **“Kandev, send”** or **“Kandev, envia”**
+as a separate phrase to submit the current draft. In Create Task this invokes
+the form’s normal submit action. Press the microphone again to stop listening.
+
+The microphone follows the active task and the Create Task dialog. Wait for
+the text to appear before switching. Switching drops an unfinished phrase
+to keep it out of the next draft. Hiding the tab stops listening. Hold mode
+and automatic submission keep their original one-recording behavior.
 
 ![The composer while recording, the dictation button tinted and pulsing](docs/media/recording.png)
 
@@ -18,7 +27,7 @@ Press it and it records; press again and the transcript lands at the caret.
 
 This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the launcher, call panel, captions, microphone mute, model selection, and Realtime connection.
 
-1. Open **Settings → Plugins → Voice Mode**. Choose the conversation model and voice. Configure the shared OpenAI key or separate transcription and Realtime keys in the operator settings.
+1. Open **Settings → Plugins → Voice Mode**. Choose the conversation model and voice. Configure the shared OpenAI key or separate transcription and Realtime keys in the operator settings. Save the key, then select **Test connection** under Voice conversations. This checks OpenAI Realtime signaling without recording audio. Each administrator needs a successful test for the selected model before the call button appears. Retest after a plugin restart.
 2. As an instance administrator, open an ordinary task chat or Quick Chat with an existing session. Select **Talk to agent** beside the dictation microphone and allow microphone access.
 3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The written prompt has a unique voice request ID. The plugin uses this ID to identify the answering turn.
 4. Use the microphone button to mute yourself. End the call to disconnect. On a host with turn interruption enabled, say **“Stop the agent’s current turn”** to stop its work and keep talking. On older hosts, use Kandev’s native agent stop control.
@@ -57,8 +66,7 @@ leaving a dead button.
    browser engines still work and no audio ever reaches your server.
 3. Each user picks their language, recording style and auto-send under
    Settings → Plugins → Voice Mode. Those preferences are per-user, not shared.
-   Engine and model choices stay under **Advanced**; the shortcut row links to
-   the dictation binding.
+   Open **Recording and shortcuts** for hold mode, auto-send and the shortcut.
 
 The key is an operator setting, rendered by kandev from the manifest's
 `config_schema` and stored in its encrypted vault. It never reaches the browser:
@@ -66,11 +74,24 @@ the plugin's Go half relays the audio server-side.
 
 ![The plugin's operator settings: OpenAI API key, endpoint and transcription model](docs/media/operator-key.png)
 
-The personal section starts with the Voice Mode switch, then **Dictation** and
-**Voice conversations**. Every control explains what it changes and what it
-costs; engine and model choices live under **Advanced**.
+### Test dictation
 
-![Per-user Voice Mode settings: enable, language, recording, auto-send, voice, and Advanced](docs/media/settings.png)
+![Dictation settings and microphone test](docs/media/settings.png)
+
+![Sample transcript in the mobile dictation test](docs/media/dictation-test-mobile.png)
+
+Choose a language and engine in **Dictation**. Automatic shows the engine it
+will test. To check a specific local model, select **In-browser Whisper** and
+choose Tiny, Base or Small. Select **Test dictation**, allow the microphone
+and say a short phrase. Select **Stop & check** or wait ten seconds. Compare
+the transcript with what you said. This test never submits a draft, executes
+voice commands or switches to a different engine.
+
+If the microphone is blocked, allow it in the browser's site settings.
+Browser speech can fail even with permission if the browser's service is
+unreachable. Whisper runs on-device after its initial model download.
+The separate **Voice conversations** section contains the Realtime model,
+voice and connection test.
 
 The dictation shortcut defaults to `Cmd/Ctrl+Shift+M` and is rebindable under
 **Settings → Plugins → Voice Mode → Keyboard shortcuts**. It is one of the

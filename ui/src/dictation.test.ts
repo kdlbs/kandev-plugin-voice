@@ -504,3 +504,80 @@ describe("dispose", () => {
     expect(controller.getSnapshot().state).toBe("idle");
   });
 });
+
+it("streams final phrases, tolerates silence and drops callbacks after handoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const {controller, transcripts, errors} = controllerFor({
+      readConfig: () => ({engine: "webSpeech", language: "auto", whisperWebModel: "base", continuous: true}),
+    });
+    controller.dispose();
+    controller.attach();
+    await controller.start();
+    const first = lastRecognition!;
+    first.onresult?.(speechResults("First draft"));
+    expect(transcripts).toEqual(["First draft"]);
+    first.onerror?.({error: "no-speech"});
+    first.onend?.();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(lastRecognition).not.toBe(first);
+    expect(errors).toEqual([]);
+    const late = lastRecognition!.onresult;
+    controller.cancel();
+    late?.(speechResults("Kandev send"));
+    expect(transcripts).toEqual(["First draft"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("falls back to recording locally when automatic browser speech loses its service", async () => {
+  const fallback = vi.fn();
+  const { controller, errors } = controllerFor({
+    readConfig: () => ({engine: "webSpeech", language: "auto", whisperWebModel: "base", continuous: true, localFallback: true}),
+    onFallback: fallback,
+  });
+  await controller.start();
+  lastRecognition!.onerror?.({ error: "network" });
+  await vi.waitFor(() => expect(controller.getSnapshot().state).toBe("recording"));
+  expect(fallback).toHaveBeenCalledOnce();
+  expect(recorderStarts).toBe(1);
+  expect(errors).toEqual([]);
+  controller.cancel();
+  expect(stoppedTracks).toBe(1);
+});
+
+it("rotates Whisper clips after a pause and leaves silence out of the draft", async () => {
+  vi.useFakeTimers();
+  let volume = 0.1;
+  const transcribe = vi.fn(async () => "draft");
+  const close = vi.fn();
+  vi.stubGlobal("AudioContext", class {
+    state = "running";
+    createAnalyser() {
+      return {fftSize: 64, getFloatTimeDomainData: (data: Float32Array) => data.fill(volume)};
+    }
+    createMediaStreamSource() { return { connect: vi.fn() }; }
+    close = close;
+  });
+  const {controller, transcripts} = controllerFor({
+    readConfig: () => ({engine: "whisperWeb", language: "auto", whisperWebModel: "base", continuous: true}),
+    createWhisperClient: () => ({init: vi.fn(), transcribe, dispose: vi.fn()}) as unknown as WhisperWebClient,
+  });
+  try {
+    await controller.start();
+    await vi.advanceTimersByTimeAsync(200);
+    volume = 0;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(transcripts).toEqual(["draft"]);
+    expect(controller.getSnapshot().state).toBe("recording");
+    expect(stoppedTracks).toBe(0);
+    await controller.stop();
+    expect(transcribe).toHaveBeenCalledOnce();
+    expect(stoppedTracks).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    controller.dispose();
+    vi.useRealTimers();
+  }
+});

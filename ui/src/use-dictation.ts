@@ -1,12 +1,14 @@
+import { t } from "./strings";
 /**
  * React bindings over the framework-free pieces: settings, capabilities and
  * the dictation controller.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { detectVoiceCapabilities, resolveActiveEngine, type ResolvedEngine, type VoiceCapabilities } from "./capabilities";
 import { DictationController, type DictationSnapshot } from "./dictation";
 import { serverRelayAvailable } from "./engines/server-relay";
 import { getSettings, loadSettings, subscribeSettings, type VoiceSettings } from "./settings";
+import { host } from "./host";
 import type { VoiceError } from "./errors";
 
 export function useVoiceSettings(): VoiceSettings {
@@ -61,6 +63,9 @@ export type UseDictationResult = {
 };
 
 export type UseDictationOptions = {
+  continuous?: boolean;
+  /** A settings check must never report success from a different engine. */
+  testEngine?: ResolvedEngine;
   onTranscript: (text: string) => void;
   onError?: (error: VoiceError) => void;
   /** Cancels the run whenever this changes: the task/session/composer identity. */
@@ -79,7 +84,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   // Latest-value refs so the controller, which outlives any single render,
   // always reads current settings and callbacks.
   const latest = useRef({ settings, engine, onTranscript: options.onTranscript, onError: options.onError });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { settings, engine, onTranscript: options.onTranscript, onError: options.onError };
   });
 
@@ -87,23 +92,29 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     () =>
       new DictationController({
         readConfig: () => ({
-          engine: latest.current.engine,
+          continuous: options.continuous,
+          localFallback: !options.testEngine && latest.current.settings.engine === "auto" && caps.whisperWeb,
+          engine: options.testEngine ?? latest.current.engine,
           language: latest.current.settings.language,
           whisperWebModel: latest.current.settings.whisperWebModel,
         }),
         onTranscript: (text) => latest.current.onTranscript(text),
+        onFallback: () => host().toast(t("localFallback")),
         onError: (error) => latest.current.onError?.(error),
       }),
-    [],
+    [options.continuous, options.testEngine, caps],
   );
 
-  useEffect(() => () => controller.dispose(), [controller]);
+  useLayoutEffect(() => {
+    controller.attach();
+    return () => controller.dispose();
+  }, [controller]);
 
   // A task, session or composer switch abandons whatever is recording. The
   // transcript belongs to the conversation the user was looking at when they
   // started speaking, and there is no safe way to move it.
   const { runScope } = options;
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => controller.cancel();
   }, [controller, runScope]);
 
@@ -125,7 +136,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   const start = useCallback(() => void controller.start(), [controller]);
   const stop = useCallback(() => void controller.stop(), [controller]);
-  const cancel = useCallback(() => controller.cancel(), [controller]);
+  const cancel = useCallback(() => {
+    controller.cancel();
+    if (options.testEngine === "whisperWeb") controller.releaseWhisperModel();
+  }, [controller, options.testEngine]);
 
   return { engine, supported: engine !== null, snapshot, start, stop, cancel };
 }

@@ -225,3 +225,29 @@ func TestRealtimeSignalingAccess(t *testing.T) {
 	}
 	t.Fatal("missing signaling action")
 }
+
+func TestProviderRequiresSuccessfulSettingsTestForActorModelAndKey(t *testing.T) {
+	calls := 0
+	p := &voicePlugin{httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"))}, nil
+	})}}
+	config := map[string]any{}
+	p.SetHost(newFakeHost(config))
+	check := func(actor, body, want string) {
+		t.Helper()
+		result, err := p.HandleAction(context.Background(), &pluginsdk.PluginActionRequest{ActionKey: "voice.provider", Context: pluginsdk.VerifiedActionContext{ActorID: actor, WorkspaceID: "workspace"}, Body: []byte(body)})
+		require.NoError(t, err)
+		require.JSONEq(t, `{"status":"`+want+`"}`, string(result.Body))
+	}
+	check("admin", "{}", "missing-key")
+	config["openai_api_key"] = "first"
+	check("admin", "{}", "untested")
+	check("admin", `{"sdp":"v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"}`, "ready")
+	check("admin", "{}", "ready")
+	check("other", "{}", "untested")
+	check("admin", `{"model":"gpt-realtime-2.1"}`, "untested")
+	config["openai_api_key"] = "second"
+	check("admin", "{}", "untested")
+	require.Equal(t, 1, calls)
+}
