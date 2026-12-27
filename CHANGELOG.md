@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0] - 2026-12-27
+
+### Changed
+
+- feat: add live voice drafts and personal cost tracking (#14) (e4f3f1e)
+
+
 ## [0.6.0] - 2026-12-27
 
 ### Changed
