@@ -10,6 +10,7 @@ import { VoiceSettingsPage } from "./settings-page";
 import { toggleFocusedAction, resetActions } from "./active-action";
 import { loadSettings, resetSettingsStore, startSettingsSync } from "./settings";
 import { resetRelayProbe } from "./use-dictation";
+import { cancelHandoff } from "./live-task";
 import { stopActiveVoiceSession } from "./voice-session";
 
 /**
@@ -60,6 +61,7 @@ export const plugin = {
     // those registrations closed over, so a disable/enable cycle in the same
     // tab starts clean rather than replaying a stale host or settings cache.
     resetActions();
+    cancelHandoff();
     stopActiveVoiceSession();
     resetSettingsStore();
     resetRelayProbe();

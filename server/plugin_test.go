@@ -307,3 +307,19 @@ func TestHandleWebhook_FindsContentTypeRegardlessOfHeaderCase(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(http.StatusOK), resp.Status)
 }
+
+func TestTranscriptionProbe(t *testing.T) {
+	for _, tc := range []struct{ key, want string }{
+		{"", `{"configured":false}`},
+		{"test-key", `{"configured":true}`},
+	} {
+		p := &voicePlugin{}
+		p.SetHost(newFakeHost(map[string]any{"openai_api_key": tc.key}))
+		req := transcribeRequest(nil, "")
+		req.Query = "probe=1"
+		resp, err := p.HandleWebhook(context.Background(), req)
+		require.NoError(t, err)
+		require.EqualValues(t, http.StatusOK, resp.Status)
+		require.JSONEq(t, tc.want, string(resp.Body))
+	}
+}

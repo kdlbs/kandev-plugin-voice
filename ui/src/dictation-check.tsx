@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ResolvedEngine } from "./capabilities";
 import { IconMicrophone, IconPlayerStopFilled } from "./icons";
 import { formatApproxSize, whisperModelConfig } from "./models";
 import type { VoiceSettings } from "./settings";
 import { t } from "./strings";
+import { TestButton } from "./test-button";
+import { useInputMonitor } from "./input-monitor";
+import { resolveSpeechLang, resolveWhisperLang } from "./dictation";
 import { useDictation } from "./use-dictation";
 
 function usePermission() {
@@ -45,13 +48,26 @@ export function DictationCheck({
   const permission = usePermission();
   const [attempted, setAttempted] = useState(false);
   const [text, setText] = useState("");
+  const source = useRef<MediaStream | null>(null);
+  const onCapture = useCallback((stream: MediaStream) => {
+    source.current = stream;
+  }, []);
+  const [speechError, setSpeechError] = useState("");
   const { snapshot, start, stop, cancel } = useDictation({
     runScope: "settings-test",
     testEngine: engine,
+    onCapture,
+    onSpeechError: setSpeechError,
     onTranscript: setText,
   });
   const { state, error, modelLoad } = snapshot;
   const recording = state === "recording";
+  const { reading, clear } = useInputMonitor(recording, source);
+  const { peak, level } = reading;
+  const language =
+    engine === "webSpeech"
+      ? resolveSpeechLang(settings.language)
+      : (engine === "whisperWeb" && resolveWhisperLang(settings.language)) || t("settingsEngineAuto");
   const busy = state !== "idle";
   const blocked = permission === "denied";
   const model = whisperModelConfig(settings.whisperWebModel);
@@ -87,6 +103,7 @@ export function DictationCheck({
   }, [busy, recording, stop, cancel]);
 
   function message() {
+    if (speechError === "service-not-allowed") return t("testServiceDenied");
     if (blocked || error?.code === "permission-denied") return t("testDenied");
     if (state === "requesting") return t("tooltipRequesting");
     if (recording) return t("testListening");
@@ -102,37 +119,59 @@ export function DictationCheck({
     if (error?.code === "model-load") return t("testModelError");
     if (error?.code === "network" && engine === "webSpeech") return t("testBrowserError");
     if (error?.message === t("errRecordingStart")) return t("testMicError");
-    if (error) return error.message;
+    if (error && error.code !== "no-speech") return error.message;
     if (text) return t("testPassed");
-    if (attempted) return t("errNoSpeech");
+    if (attempted) {
+      if (peak === undefined) return t("testUnknown");
+      if (peak <= -85) return t("testSilent");
+      if (peak < -50) return t("testQuiet");
+      if (engine === "webSpeech") return t("testUnrecognized");
+      return t("errNoSpeech");
+    }
     return privacy;
   }
 
   const permissionLabel =
-    blocked || error?.code === "permission-denied"
+    blocked ||
+    speechError === "not-allowed" ||
+    (engine !== "webSpeech" && error?.code === "permission-denied")
       ? t("testBlocked")
-      : text || state === "processing" || error?.code === "model-load"
+      : text || (peak !== undefined && peak > -85)
         ? t("testCaptured")
         : permission === "granted" || (recording && engine !== "webSpeech")
           ? t("testAllowed")
           : t("testPermission");
   const failed = blocked || !!error || (attempted && !busy && !text);
   return (
-    <div className="kv-check" data-testid="dictation-check">
-      <div className="kv-check-line">
+    <div
+      data-testid="dictation-check"
+      style={{ display: "grid", gap: 10, paddingBlock: 16, fontSize: 13, minWidth: 0 }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 10,
+        }}
+      >
         <div>
-          <strong>{name}</strong>
-          <div className="kv-help">{permissionLabel}</div>
+          <strong style={{ fontWeight: 500 }}>{name}</strong>
+          <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 3 }}>
+            {permissionLabel}
+          </div>
         </div>
-        <button
-          type="button"
-          className="kv-check-action"
-          style={{ minHeight: touch ? 44 : 28, display: "inline-flex", alignItems: "center", gap: 6 }}
+        <TestButton
+          touch={touch}
+          recording={recording}
           disabled={blocked && !busy}
-          data-recording={recording}
           onClick={() => {
             if (recording) return stop();
             if (busy) return reset();
+            clear();
+            source.current = null;
+            setSpeechError("");
             setAttempted(true);
             setText("");
             start();
@@ -152,12 +191,68 @@ export function DictationCheck({
               : attempted
                 ? t("testAgain")
                 : t("testDictation")}
-        </button>
+        </TestButton>
       </div>
-      <div role="status" aria-live="polite" className="kv-check-status" data-failed={failed}>
+      {recording && level !== undefined && (
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <span>{t("testInput")}</span>
+          <div
+            role="meter"
+            aria-label={t("testInput")}
+            aria-valuemin={-100}
+            aria-valuemax={0}
+            aria-valuenow={level}
+            style={{ flex: 1, height: 6, borderRadius: 6, overflow: "hidden", background: "var(--border)" }}
+          >
+            <div
+              style={{
+                height: "100%",
+                background: "var(--primary)",
+                width: Math.max(0, 100 + level * 1.5) + "%",
+                transition: "width 80ms linear",
+              }}
+            />
+          </div>
+        </div>
+      )}
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          fontSize: 13,
+          lineHeight: 1.5,
+          color: failed ? "var(--destructive)" : "var(--muted-foreground)",
+        }}
+      >
         {message()}
-        {text && !busy && !blocked && <p className="kv-check-text">{text}</p>}
+        {text && !busy && !blocked && (
+          <p style={{ marginTop: 6, color: "var(--foreground)", overflowWrap: "anywhere" }}>{text}</p>
+        )}
       </div>
+      {attempted && (
+        <details style={{ fontSize: 12, color: "var(--muted-foreground)", overflowWrap: "anywhere" }}>
+          <summary style={{ cursor: "pointer", minHeight: touch ? 44 : 24 }}>{t("testDetails")}</summary>
+          <div>
+            {t("testDevice")} · {reading.device || t("testDefault")}
+          </div>
+          <div>
+            {t("testPeak")} · {peak === undefined ? reading.failure || t("testNoMeter") : peak + " dBFS"}
+          </div>
+          <div>
+            {t("settingsLanguageLabel")} · {language}
+          </div>
+          {engine === "webSpeech" && (
+            <>
+              {!busy && !text && (
+                <div>
+                  {t("testService")} · {speechError || t("testEmpty")}
+                </div>
+              )}
+              <p style={{ marginTop: 6 }}>{t("testMonitorHint")}</p>
+            </>
+          )}
+        </details>
+      )}
     </div>
   );
 }

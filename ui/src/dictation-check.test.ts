@@ -99,3 +99,46 @@ it("reports browser service failure without falling back to another engine", asy
   expect(await screen.findByText(/Browser speech couldn’t connect/)).toBeTruthy();
   expect(capture).not.toHaveBeenCalled();
 });
+
+it.each([
+  [0, "input is silent"],
+  [0.001, "input is very quiet"],
+  [0.1, "Sound reached the microphone"],
+] as const)("distinguishes browser no-speech with input amplitude %s", async (amplitude, message) => {
+  const stop = vi.fn();
+  const close = vi.fn();
+  const track = { label: "Desk microphone", stop };
+  const stream = {getAudioTracks: () => [track], getTracks: () => [track]};
+  vi.stubGlobal("navigator", {language:"pt-PT",mediaDevices:{getUserMedia: async () => stream}});
+  vi.stubGlobal("AudioContext", class {
+    state = "running";
+    createAnalyser() {
+      return {fftSize:32, getFloatTimeDomainData: (data: Float32Array) => data.fill(amplitude)};
+    }
+    createMediaStreamSource() {return {connect: vi.fn()};}
+    close = close;
+  });
+  mount();
+  fireEvent.click(screen.getByText("Test dictation"));
+  expect(await screen.findByRole("meter")).toBeTruthy();
+  act(() => recognition.onerror?.({error: "no-speech"}));
+  expect(screen.getByRole("status").textContent).toContain(message);
+  fireEvent.click(screen.getByText("Test details"));
+  expect(screen.getByText(/Desk microphone/)).toBeTruthy();
+  expect(screen.getByText(/pt-PT/)).toBeTruthy();
+  expect(screen.getByText(/no-speech/)).toBeTruthy();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("releases a default mic that opens after the test was stopped", async () => {
+  let grant!: (stream: unknown) => void;
+  const stop = vi.fn();
+  vi.stubGlobal("navigator", {mediaDevices:{getUserMedia: () => new Promise(resolve => { grant = resolve; })}});
+  vi.stubGlobal("AudioContext", class {close = vi.fn();});
+  mount();
+  fireEvent.click(screen.getByText("Test dictation"));
+  fireEvent.click(screen.getByText("Stop & check"));
+  await act(async () => grant({getTracks: () => [{stop}]}));
+  expect(stop).toHaveBeenCalledOnce();
+});

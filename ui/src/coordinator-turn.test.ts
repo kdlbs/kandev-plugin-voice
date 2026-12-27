@@ -11,7 +11,7 @@ const tool = {
   arguments: JSON.stringify({ question }),
 };
 
-function makeTurn() {
+function makeTurn(spokenReplies = true) {
   const callbacks = {
     ask: vi.fn(async (_question: string, _signal: AbortSignal) => ({
       status: "completed" as const, sessionId: "session-1", turnId: "turn-1", text: nativeReply,
@@ -23,7 +23,7 @@ function makeTurn() {
     send: vi.fn(), listen: vi.fn(), stopListening: vi.fn(), beginNativeWait: vi.fn(), beginReply: vi.fn(), play: vi.fn(), interruptPlayback: vi.fn(), onCaption: vi.fn(),
   };
   const controller = new AbortController();
-  return { callbacks, controller, turn: new CoordinatorVoiceTurn(callbacks, controller.signal, "coral") };
+  return { callbacks, controller, turn: new CoordinatorVoiceTurn(callbacks, controller.signal, "coral", spokenReplies) };
 }
 
 async function ready(turn: CoordinatorVoiceTurn) {
@@ -687,4 +687,24 @@ describe("coordinator voice conversations", () => {
     })).rejects.toThrow(/usage limits/);
     expect(callbacks.ask).not.toHaveBeenCalled();
   });
+});
+
+it("keeps listening after a silent chat reply and displays local answers without audio", async () => {
+  const { turn, callbacks } = makeTurn(false);
+  await ready(turn);
+  await commit(turn);
+  await query(turn);
+  await done(turn, "query-1", [tool]);
+  expect(callbacks.ask).toHaveBeenCalledOnce();
+  expect(callbacks.listen).toHaveBeenCalledTimes(2);
+  await commit(turn, "audio-2");
+  await query(turn, "audio-2", "query-2");
+  await done(turn, "query-2", [{
+    ...tool, name: "answer_in_voice", call_id: "call-2", arguments: JSON.stringify({ answer: "Which task?" }),
+  }]);
+  expect(callbacks.onCaption).toHaveBeenLastCalledWith("Which task?");
+  expect(callbacks.listen).toHaveBeenCalledTimes(3);
+  expect(callbacks.beginReply).not.toHaveBeenCalled();
+  expect(callbacks.play).not.toHaveBeenCalled();
+  expect(JSON.stringify(callbacks.send.mock.calls)).not.toContain('"output_modalities":["audio"]');
 });

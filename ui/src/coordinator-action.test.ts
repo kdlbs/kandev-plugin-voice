@@ -212,3 +212,46 @@ it("prevents a second control from opening a concurrent connection", () => {
     vi.unstubAllGlobals();
   }
 });
+
+it("reconnects a silent call to the selected task, preserving mic mute and clearing the previous caption", async () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  let tasks = { activeTaskId: "a", activeSessionId: "1" };
+  const listeners = new Set<() => void>();
+  host.store = {
+    getState: () => ({ tasks }),
+    subscribe(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+  };
+  const launcher = (taskId: string, sessionId: string) => createElement(CoordinatorVoiceAction, {
+    key: taskId, scope: { taskId, sessionId }, coordinator: { ask: vi.fn() },
+    followTasks: true, spokenReplies: false, disabled: false, touch: false, voice: "marin",
+  });
+  const view = render(launcher("a", "1"));
+  try {
+    fireEvent.click(screen.getByTestId("voice-plugin-chat-voice"));
+    const first = start.mock.lastCall?.[0];
+    act(() => first?.onCaption("A private answer"));
+    expect(screen.getByText("A private answer")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("voice-plugin-mute"));
+    setMuted.mockClear();
+    await act(async () => {
+      tasks = { activeTaskId: "b", activeSessionId: "2" };
+      [...listeners].forEach(cb => cb());
+      view.rerender(launcher("b", "2"));
+    });
+    expect(screen.getByRole("status").textContent).toContain("Spoken replies off");
+    expect(start.mock.lastCall?.[0]).not.toBe(first);
+    expect(screen.queryByText("A private answer")).toBeNull();
+    expect(setMuted).toHaveBeenCalledExactlyOnceWith(true);
+    fireEvent.click(screen.getByTestId("voice-plugin-chat-voice"));
+    expect(listeners.size).toBe(0);
+    await act(async () => view.rerender(launcher("a", "1")));
+    expect(screen.queryByTestId("voice-plugin-panel")).toBeNull();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});

@@ -36,7 +36,9 @@ afterEach(() => {
 it("keeps dictation visible and groups the voice and Realtime model inside a disclosure", async () => {
   const host = installFakeHost({
     ui: {
-      Label: "label", Switch: () => null,
+      Label: "label",
+      Switch: ({ id, checked, onCheckedChange }: { id: string; checked: boolean; onCheckedChange(value: boolean): void }) =>
+        createElement("button", { id, role: "switch", "aria-checked": checked, onClick: () => onCheckedChange(!checked) }),
       Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
       SelectValue: () => useContext(SelectContext).value,
       Alert: "div", AlertDescription: "p",
@@ -49,13 +51,18 @@ it("keeps dictation visible and groups the voice and Realtime model inside a dis
   const conversations = screen.getByText("Voice conversations");
   expect(conversations.closest("details")?.open).toBe(false);
   fireEvent.click(conversations);
-  const liveVoice = screen.getByRole("region", { name: "OpenAI Realtime" });
+  const liveVoice = screen.getByRole("region", { name: "OpenAI" });
   expect(within(liveVoice).getByLabelText("Voice").textContent).toBe("marin");
   expect(within(liveVoice).getByLabelText("OpenAI Realtime model").textContent).toBe("default");
   fireEvent.click(within(liveVoice).getByRole("button", { name: "GPT-Realtime-2.1" }));
   await waitFor(() => expect(
     host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
   ).toMatchObject({ realtimeModel: "gpt-realtime-2.1", engine: "auto" }));
+  fireEvent.click(within(liveVoice).getByLabelText("Spoken replies"));
+  await waitFor(() => expect(
+    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
+  ).toMatchObject({ spokenReplies: false, coordinatorVoice: "marin" }));
+  expect(within(liveVoice).queryByLabelText("Voice")).toBeNull();
 });
 
 it("shows tap behavior on touch without changing the stored desktop mode", async () => {
@@ -113,10 +120,10 @@ it("links the personal section to the declared dictation shortcut", async () => 
 });
 
 it.each([
-  ["configured", 400],
-  ["unconfigured", 503],
+  ["configured", true],
+  ["unconfigured", false],
   ["pending", null],
-] as const)("keeps Realtime guidance neutral when transcription is %s", async (_label, status) => {
+] as const)("keeps Realtime guidance neutral when transcription is %s", async (_label, configured) => {
   const host = installFakeHost({
     ui: {
       Label: "label", Switch: () => null,
@@ -125,16 +132,16 @@ it.each([
       Alert: "div", AlertDescription: "p",
     },
   });
-  if (status === null) {
+  if (configured === null) {
     host.fetchMock.mockReturnValue(new Promise(() => undefined));
   } else {
-    host.fetchMock.mockResolvedValue(new Response("{}", { status }));
+    host.fetchMock.mockResolvedValue(Response.json({ configured }));
   }
 
   render(createElement(VoiceSettingsPage));
 
   const realtime = await screen.findByTestId("voice-plugin-realtime-provider");
-  expect(realtime.textContent).toContain("Uses the OpenAI Realtime key");
+  expect(realtime.textContent).toContain("Installation settings below");
   expect(realtime.textContent).not.toMatch(/Ready|Setup needed/);
 });
 
@@ -225,4 +232,34 @@ it("checks Realtime signaling only on request without asking for microphone acce
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("mounts the host installation form only for admins and waits for Save before testing", async () => {
+  installFakeHost({
+    ui: {
+      Label: "label", Switch: () => null,
+      Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
+      SelectValue: () => useContext(SelectContext).value,
+      Alert: "div", AlertDescription: "p",
+    },
+  });
+  const ref = vi.fn();
+  const slotProps = {
+    pluginId: "kandev-plugin-voice", status: "active" as const, isAdministrator: true,
+    shortcutLink: () => null, installationForm: {ref, dirty: true, savedRevision: 0},
+  };
+  const page = (admin: boolean) => createElement(
+    VoiceSettingsPage as (props: VoiceSettingsPageProps) => ReactElement,
+    {slotProps: {...slotProps, isAdministrator: admin}},
+  );
+  const view = render(page(true));
+  fireEvent.click(screen.getByText("Voice conversations"));
+  expect(ref).toHaveBeenCalledWith(screen.getByTestId("voice-installation-form"));
+  expect(screen.getByRole("link", {name: /Create an API key/}).getAttribute("href")).toBe("https://platform.openai.com/api-keys");
+  expect(screen.getByRole("button", {name: "Test connection"}).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText(/Save your changes before testing/)).toBeTruthy();
+  view.rerender(page(false));
+  expect(ref.mock.calls.at(-1)?.[0]).toBeNull();
+  expect(screen.queryByTestId("voice-installation-form")).toBeNull();
+  expect(screen.queryByText("Test connection")).toBeNull();
 });

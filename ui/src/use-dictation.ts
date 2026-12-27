@@ -66,6 +66,8 @@ export type UseDictationOptions = {
   continuous?: boolean;
   /** A settings check must never report success from a different engine. */
   testEngine?: ResolvedEngine;
+  onCapture?: (stream: MediaStream) => void;
+  onSpeechError?: (code: string) => void;
   onTranscript: (text: string) => void;
   onError?: (error: VoiceError) => void;
   /** Cancels the run whenever this changes: the task/session/composer identity. */
@@ -98,11 +100,13 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
           language: latest.current.settings.language,
           whisperWebModel: latest.current.settings.whisperWebModel,
         }),
+        onCapture: options.onCapture,
+        onSpeechError: options.onSpeechError,
         onTranscript: (text) => latest.current.onTranscript(text),
         onFallback: () => host().toast(t("localFallback")),
         onError: (error) => latest.current.onError?.(error),
       }),
-    [options.continuous, options.testEngine, caps],
+    [options.continuous, options.testEngine, options.onCapture, options.onSpeechError, caps],
   );
 
   useLayoutEffect(() => {

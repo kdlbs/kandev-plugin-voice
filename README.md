@@ -27,10 +27,17 @@ and automatic submission keep their original one-recording behavior.
 
 This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the launcher, call panel, captions, microphone mute, model selection, and Realtime connection.
 
-1. Open **Settings → Plugins → Voice Mode**. Choose the conversation model and voice. Configure the shared OpenAI key or separate transcription and Realtime keys in the operator settings. Save the key, then select **Test connection** under Voice conversations. This checks OpenAI Realtime signaling without recording audio. Each administrator needs a successful test for the selected model before the call button appears. Retest after a plugin restart.
+1. As an administrator, open **Settings → Plugins → Voice Mode → Voice conversations → OpenAI**.
+   [Create an OpenAI API key](https://platform.openai.com/api-keys), paste it into
+   **OpenAI API key** and save. Older Kandev hosts keep the form in **Installation settings**.
+   Choose your conversation model and voice, then select **Test connection**. This checks OpenAI Realtime signaling without recording audio. Each administrator needs a successful test for the selected model before the call button appears. Retest after a plugin restart.
 2. As an instance administrator, open an ordinary task chat or Quick Chat with an existing session. Select **Talk to agent** beside the dictation microphone and allow microphone access.
 3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The written prompt has a unique voice request ID. The plugin uses this ID to identify the answering turn.
 4. Use the microphone button to mute yourself. End the call to disconnect. On a host with turn interruption enabled, say **“Stop the agent’s current turn”** to stop its work and keep talking. On older hosts, use Kandev’s native agent stop control.
+
+Turn off **Spoken replies** under **Voice conversations** to keep using the microphone and read agent replies in chat. Short conversational answers appear in the call panel. The setting applies to your next connection. Live instructions can still go directly to the agent. Use dictation for draft review before sending.
+
+When you switch tasks in the sidebar, the plugin closes the old connection and tries to reconnect to the selected task chat for up to five seconds. Wait for **Listening** before speaking again. Microphone mute carries over. Unfinished speech is discarded, and submitted work and replies stay in the original task. Quick Chat does not follow task changes.
 
 The browser streams microphone audio directly to OpenAI. When a request needs native work, the plugin sends the request through Kandev and returns the final response to the voice model. Voice calls can incur charges for both Realtime and the selected agent. See [stock-core integration findings](docs/stock-core/README.md) for limitations and the proposed host changes.
 
@@ -61,18 +68,21 @@ leaving a dead button.
    below). Source builds using public SDK **0.1.0** require kandev **v0.99.0**
    or newer, as declared by both SDK release records. Keep the leading `v` in
    the manifest so older installers also reject this archive safely.
-2. Optional: save a **Transcription API key** or **Shared API key** in the plugin's settings to
+2. Optional: save an **OpenAI API key** or a **Separate key for server dictation** to
    enable the server engine for everyone on the install. Without it, the two
    browser engines still work and no audio ever reaches your server.
 3. Each user picks their language, recording style and auto-send under
    Settings → Plugins → Voice Mode. Those preferences are per-user, not shared.
    Open **Recording and shortcuts** for hold mode, auto-send and the shortcut.
 
-The key is an operator setting, rendered by kandev from the manifest's
-`config_schema` and stored in its encrypted vault. It never reaches the browser:
-the plugin's Go half relays the audio server-side.
+Kandev stores the installation keys in its encrypted vault. Plugin credentials
+are private to the plugin and do not appear in Global Secrets. Kandev masks
+saved keys when loading the settings form.
 
-![The plugin's operator settings: OpenAI API key, endpoint and transcription model](docs/media/operator-key.png)
+One shared key covers Realtime conversations and server dictation. Use **Advanced**
+for separate keys or custom transcription. The custom URL receives audio and
+the transcription key, falling back to the shared key when no dedicated key is set.
+Only use an endpoint you trust. Browser speech and in-browser Whisper need no key.
 
 ### Test dictation
 

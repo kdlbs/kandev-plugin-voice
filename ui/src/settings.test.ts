@@ -46,6 +46,7 @@ describe("normalizeSettings", () => {
       mode: "hold",
       autoSend: true,
       whisperWebModel: "small",
+      spokenReplies: true,
       coordinatorVoice: "cedar",
       realtimeModel: "gpt-realtime-2.1",
     });

@@ -5,6 +5,7 @@ import { host, maybeHost, type NativeVoiceActions } from "./host";
 import type { RealtimeModel, RealtimeVoice } from "./settings";
 import { IconMicrophone, IconMicrophoneOff, IconPlayerStopFilled, IconWaveform } from "./icons";
 import { t, type StringKey } from "./strings";
+import { cancelHandoff, registerLiveTask, watchLiveTask } from "./live-task";
 import { activeVoiceSession, claimVoiceSession, releaseVoiceSession, subscribeVoiceSession } from "./voice-session";
 
 const STATUS: Record<Exclude<CoordinatorVoiceState, "idle">, StringKey> = {
@@ -53,6 +54,8 @@ export function CoordinatorVoiceAction({
   touch,
   voice,
   model,
+  spokenReplies = true,
+  followTasks = false,
 }: {
   coordinator: NativeVoiceActions;
   scope: { taskId: string; sessionId: string };
@@ -60,11 +63,15 @@ export function CoordinatorVoiceAction({
   touch: boolean;
   voice: RealtimeVoice;
   model?: RealtimeModel;
+  spokenReplies?: boolean;
+  followTasks?: boolean;
 }) {
   const [state, setState] = useState<CoordinatorVoiceState>("idle");
   const [caption, setCaption] = useState<Caption>({ text: "", newTextAt: 0 });
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
+  const watch = useRef<ReturnType<typeof watchLiveTask>>(undefined);
+  const [textOnly, setTextOnly] = useState(false);
   const mutedRef = useRef(false);
   const audio = useRef<HTMLAudioElement>(null);
   const captionSlot = useRef<HTMLParagraphElement>(null);
@@ -73,7 +80,7 @@ export function CoordinatorVoiceAction({
   const stop = useCallback(() => active.current?.stop(), []);
   const running = state !== "idle";
   const established = ESTABLISHED.has(state);
-  const visibleCaption = (state === "speaking" || state === "playback-blocked") ? caption : undefined;
+  const visibleCaption = (textOnly || state === "speaking" || state === "playback-blocked") ? caption : undefined;
   const status = running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
   useLayoutEffect(() => {
     const slot = captionSlot.current;
@@ -105,16 +112,16 @@ export function CoordinatorVoiceAction({
       document.removeEventListener("keydown", keyDown, true);
       document.removeEventListener("visibilitychange", visibilityChange);
       window.removeEventListener("pagehide", stop);
+      watch.current?.changed();
       stop();
     };
   }, [stop]);
 
-  const toggle = () => {
-    if (active.current) {
-      stop();
-      return;
-    }
+  const start = (initiallyMuted: boolean) => {
     if (!supported || disabled || !audio.current || activeVoiceSession()) return;
+    cancelHandoff();
+    setTextOnly(!spokenReplies);
+    setCaption({ text: "", newTextAt: 0 });
     setError("");
     const connection = new CoordinatorVoiceConnection(audio.current, {
       checkAvailable: coordinator.checkAvailable?.bind(coordinator),
@@ -123,6 +130,8 @@ export function CoordinatorVoiceAction({
       interrupt: coordinator.interrupt?.bind(coordinator),
       onState: (next) => {
         if (next === "idle") {
+          watch.current?.unsubscribe();
+          watch.current = undefined;
           active.current = null;
           releaseVoiceSession(connection);
           mutedRef.current = false;
@@ -132,11 +141,22 @@ export function CoordinatorVoiceAction({
       },
       onError: setError,
       onCaption: (text) => setCaption((previous) => updateCaption(previous, text)),
-    }, scope, voice, model);
+    }, scope, voice, model, spokenReplies);
     if (!claimVoiceSession(connection)) return;
     active.current = connection;
+    if (followTasks) watch.current = watchLiveTask(scope, () => mutedRef.current, stop);
+    if (initiallyMuted) {
+      mutedRef.current = true;
+      setMuted(true);
+      connection.setMuted(true);
+    }
     void connection.start();
   };
+  const toggle = () => active.current ? stop() : start(false);
+
+  useLayoutEffect(() => {
+    if (followTasks && supported && !disabled) return registerLiveTask({ ...scope, start });
+  });
 
   const { Action, Button, Popover, PopoverAnchor, PopoverContent } = host().ui as {
     Action?: React.ComponentType<PluginActionProps>;
@@ -216,7 +236,7 @@ export function CoordinatorVoiceAction({
             ? <span className="kv-voice-orb">{[0, 1, 2, 3, 4].map((filament) => <span key={filament} />)}</span>
             : <IconWaveform className="kv-icon" />}
         </span>
-        <p key="label" role="status">{error ? t("chatVoiceStartupFailed") : status}</p>
+        <p key="label" role="status">{error ? t("chatVoiceStartupFailed") : status}{running && textOnly && ` · ${t("chatVoiceTextOnly")}`}</p>
       </header>
       {error && <p key="error" role="alert" className="kv-voice-panel-caption">{error}</p>}
       {state === "awaiting-microphone" && (
