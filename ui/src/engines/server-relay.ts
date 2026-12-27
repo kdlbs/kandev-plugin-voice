@@ -22,10 +22,9 @@ export async function serverRelayAvailable(signal?: AbortSignal): Promise<boolea
       method: "POST",
       signal,
     });
-    // 503 is the plugin backend's "no key configured". Anything else means the
-    // relay exists and would have tried: 400 for the probe's missing audio is
-    // the expected healthy answer.
-    return response.status !== 503;
+    if (!response.ok) return false;
+    const result = (await response.json()) as { configured?: unknown };
+    return result.configured === true;
   } catch {
     return false;
   }

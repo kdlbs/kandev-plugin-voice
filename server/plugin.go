@@ -10,6 +10,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -52,6 +53,16 @@ func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookR
 	if err != nil {
 		log.Printf("voice: reading plugin config: %v", err)
 		return jsonError(http.StatusServiceUnavailable, "voice transcription is not configured"), nil
+	}
+	// An empty capability check never uploads audio or contacts the provider.
+	if len(req.Body) == 0 {
+		if query, err := url.ParseQuery(req.Query); err == nil && query.Get("probe") == "1" {
+			return &pluginsdk.WebhookResponse{
+				Status:  http.StatusOK,
+				Headers: map[string]string{"Content-Type": "application/json"},
+				Body:    []byte(fmt.Sprintf(`{"configured":%t}`, transcriber.Configured())),
+			}, nil
+		}
 	}
 	if !transcriber.Configured() {
 		return jsonError(http.StatusServiceUnavailable, "voice transcription is not configured"), nil

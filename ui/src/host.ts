@@ -109,6 +109,12 @@ export interface PluginShortcutLink {
 }
 
 export interface PluginPersonalSettingsSlotProps {
+  /** Admin only. Attach ref to an empty div to place the host's schema form here. */
+  installationForm?: {
+    ref: (node: HTMLDivElement | null) => void;
+    dirty: boolean;
+    savedRevision: number;
+  };
   pluginId: string;
   status: PluginStatusName;
   isAdministrator: boolean;

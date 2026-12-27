@@ -83,40 +83,37 @@ ui:
 
 config_schema:
   type: object
+  x-kandev-settings:
+    order: [openai_api_key, openai_realtime_api_key, openai_realtime_model, openai_transcription_api_key, openai_model, openai_base_url]
+    advanced: [openai_realtime_api_key, openai_realtime_model, openai_transcription_api_key, openai_model, openai_base_url]
   properties:
     openai_api_key:
       type: string
-      title: "Shared API key"
-      description: "Fallback for either mode when its dedicated key is empty. Previously saved keys keep working."
-      x-kandev-section: "OpenAI · Shared credentials"
+      title: "OpenAI API key"
+      description: "Paste a project key from platform.openai.com/api-keys. Kandev stores it in its encrypted vault for this installation."
       secret: true
     openai_transcription_api_key:
       type: string
-      title: "Transcription API key"
-      description: "Credential sent to the server dictation endpoint. Empty uses the shared key."
-      x-kandev-section: "OpenAI · Transcription"
+      title: "Separate key for server dictation"
+      description: "Optional. Overrides the shared key for server dictation. For a custom provider, use its own key here."
       secret: true
     openai_model:
       type: string
       title: "Server dictation model"
-      description: "Transcription model for the Server transcription dictation engine. Empty uses whisper-1."
-      x-kandev-section: "OpenAI · Transcription"
+      description: "Keep whisper-1 for OpenAI or enter the model ID supplied by your transcription provider."
       default: "whisper-1"
     openai_base_url:
       type: string
-      title: "Server dictation endpoint"
-      description: "Full URL of an OpenAI-compatible transcription endpoint for server dictation. Empty uses https://api.openai.com/v1/audio/transcriptions."
-      x-kandev-section: "OpenAI · Transcription"
+      title: "Custom transcription URL"
+      description: "Leave blank for OpenAI. Only enter a trusted provider’s full transcription URL. It receives recorded audio and the transcription key or, if blank, the shared key."
     openai_realtime_api_key:
       type: string
-      title: "Realtime API key"
-      description: "Credential sent to OpenAI for voice conversations. Empty uses the shared key."
-      x-kandev-section: "OpenAI · Voice mode"
+      title: "Separate key for conversations"
+      description: "Optional. Leave blank to use the shared OpenAI key. A key here takes priority for voice conversations."
       secret: true
     openai_realtime_model:
       type: string
-      title: "Default Realtime model"
-      description: "Used when a user selects Installation default for voice conversations."
-      x-kandev-section: "OpenAI · Voice mode"
+      title: "Default conversation model"
+      description: "Used by anyone who selects Installation default. Keep the mini model unless your project requires a different model."
       enum: ["gpt-realtime-2.1-mini", "gpt-realtime-2.1"]
       default: "gpt-realtime-2.1-mini"

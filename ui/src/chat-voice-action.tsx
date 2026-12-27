@@ -8,6 +8,7 @@ import { stockConversationVoice } from "./stock-conversation";
 type Props = {
   taskId: string;
   sessionId: string;
+  followTasks: boolean;
   disabled: boolean;
   touch: boolean;
   settings: VoiceSettings;
@@ -21,6 +22,8 @@ function renderVoice(props: Props, actions: NativeVoiceActions) {
       disabled={props.disabled}
       touch={props.touch}
       voice={props.settings.coordinatorVoice}
+      spokenReplies={props.settings.spokenReplies}
+      followTasks={props.followTasks}
       model={props.settings.realtimeModel}
     />
   );
@@ -66,7 +69,7 @@ export function ChatVoiceAction({
   const eligible = !!invoke && !!taskId && !!activeSessionId && (surface === "task-chat" || surface === "quick-chat");
   const provider = useProvider(settings.realtimeModel, eligible);
   if (!eligible || provider.status !== "ready") return null;
-  const props = { taskId, sessionId: activeSessionId, disabled, touch: presentation === "mobile", settings };
+  const props = { followTasks: surface === "task-chat", taskId, sessionId: activeSessionId, disabled, touch: presentation === "mobile", settings };
   const actions = stockConversationVoice(
     invoke.bind(pluginHost.api), taskId, activeSessionId, composer.composer.interrupt?.bind(composer.composer),
   );

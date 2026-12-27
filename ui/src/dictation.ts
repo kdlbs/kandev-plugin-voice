@@ -54,6 +54,8 @@ export type DictationOptions = {
     whisperWebModel: WhisperWebModelSize;
   };
   onTranscript(text: string): void;
+  onCapture?(stream: MediaStream): void;
+  onSpeechError?(code: string): void;
   onFallback?(): void;
   onError?(error: VoiceError): void;
   /** Injected in tests; production uses the real worker-backed client. */
@@ -236,6 +238,7 @@ export class DictationController {
     };
     recognition.onerror = (event) => {
       if (signal.aborted || (this.listening && event.error === "no-speech")) return;
+      this.options.onSpeechError?.(event.error);
       if (event.error === "network" && this.options.readConfig().localFallback) {
         this.abortRun();
         this.listening = streaming;
@@ -289,6 +292,7 @@ export class DictationController {
       }
       const driver = { kind: "capture" as const, handle, engine };
       this.driver = driver;
+      this.options.onCapture?.(handle.stream);
       if (this.listening && typeof AudioContext !== "undefined") {
         this.stopWatching = watchPauses(handle.stream, speech => {
           if (this.driver !== driver) return;

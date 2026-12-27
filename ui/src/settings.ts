@@ -39,6 +39,7 @@ export type VoiceSettings = {
   mode: VoiceActivationMode;
   autoSend: boolean;
   whisperWebModel: WhisperWebModelSize;
+  spokenReplies: boolean;
   coordinatorVoice: RealtimeVoice;
   realtimeModel: RealtimeModel;
 };
@@ -50,6 +51,7 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
   mode: "toggle",
   autoSend: false,
   whisperWebModel: "base",
+  spokenReplies: true,
   coordinatorVoice: "marin",
   realtimeModel: "default",
 };
@@ -80,6 +82,7 @@ export function normalizeSettings(raw: unknown): VoiceSettings {
     mode: pick(value.mode, MODES, DEFAULT_SETTINGS.mode),
     autoSend: typeof value.autoSend === "boolean" ? value.autoSend : DEFAULT_SETTINGS.autoSend,
     whisperWebModel: pick(value.whisperWebModel, MODEL_SIZES, DEFAULT_SETTINGS.whisperWebModel),
+    spokenReplies: typeof value.spokenReplies === "boolean" ? value.spokenReplies : DEFAULT_SETTINGS.spokenReplies,
     coordinatorVoice: pick(value.coordinatorVoice, REALTIME_VOICES, DEFAULT_SETTINGS.coordinatorVoice),
     realtimeModel: pick(value.realtimeModel, REALTIME_MODELS, DEFAULT_SETTINGS.realtimeModel),
   };

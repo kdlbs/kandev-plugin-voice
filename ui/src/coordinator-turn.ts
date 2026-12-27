@@ -138,6 +138,7 @@ export class CoordinatorVoiceTurn {
     private readonly callbacks: Callbacks,
     private readonly signal: AbortSignal,
     private readonly voice: RealtimeVoice,
+    private readonly spokenReplies = true,
   ) {}
 
   async receive(event: unknown): Promise<void> {
@@ -309,6 +310,7 @@ export class CoordinatorVoiceTurn {
     const playback = this.playback;
     if (playback?.queuedInput || this.queuedInput) return;
     this.seenInputs.add(itemId);
+    if (!this.spokenReplies) this.callbacks.onCaption("");
     this.interruptPlayback();
     this.callbacks.stopListening();
     if (this.stage === "ready") {
@@ -412,7 +414,7 @@ export class CoordinatorVoiceTurn {
         .join("\n").trim();
       if (answer) {
         this.supersedePrimary(this.inputId);
-        this.speak(this.inputId, answer);
+        await this.respond(this.inputId, answer);
         return;
       }
     }
@@ -420,8 +422,8 @@ export class CoordinatorVoiceTurn {
     const inputId = this.inputId;
     if ("answer" in call) {
       this.supersedePrimary(inputId);
-      this.sendToolResult(call.id, "The prepared answer is being spoken.");
-      this.speak(inputId, call.answer);
+      this.sendToolResult(call.id, this.spokenReplies ? "The prepared answer is being spoken." : "The answer is displayed.");
+      await this.respond(inputId, call.answer);
       return;
     }
     if ("activity" in call) {
@@ -435,7 +437,8 @@ export class CoordinatorVoiceTurn {
       if (this.signal.aborted) return;
       const snapshot = JSON.stringify(activity ?? { state: "unavailable" });
       this.sendToolResult(call.id, snapshot);
-      this.speak(inputId, snapshot, "activity");
+      await this.respond(inputId, this.spokenReplies ? snapshot :
+        activity?.text || activity?.state || t("coordinatorVoiceNoReply"), "activity");
       return;
     }
     if ("redirect" in call) {
@@ -486,7 +489,7 @@ export class CoordinatorVoiceTurn {
     if (!result || result.status === "unavailable") {
       const resultText = "The native interruption could not be confirmed. No replacement instruction was sent.";
       this.sendToolResult(call.id, resultText);
-      this.speak(inputId, resultText, "interruption");
+      await this.respond(inputId, resultText, "interruption");
       await this.runNative();
       return;
     }
@@ -507,7 +510,7 @@ export class CoordinatorVoiceTurn {
       ? "The agent had no active native work to stop."
       : "The agent's current native work was stopped.";
     this.sendToolResult(call.id, resultText);
-    this.speak(inputId, resultText, "interruption");
+    await this.respond(inputId, resultText, "interruption");
   }
 
   private async runNative(): Promise<void> {
@@ -563,8 +566,17 @@ export class CoordinatorVoiceTurn {
     if (!reply) return false;
     this.pendingReply = undefined;
     if (!reply.text.trim()) throw new Error(t("coordinatorVoiceNoReply"));
+    // The full native answer already lives in this task's chat.
+    if (!this.spokenReplies) return false;
     this.speak(reply.inputId, reply.text);
     return true;
+  }
+
+  private async respond(inputId: string, source: string, kind: "reply" | "activity" | "interruption" = "reply") {
+    if (this.spokenReplies) return this.speak(inputId, source, kind);
+    // Local answers and status reports have no native chat message.
+    this.callbacks.onCaption(source);
+    await this.listen();
   }
 
   private speak(inputId: string, source: string, kind: "reply" | "activity" | "interruption" = "reply"): void {

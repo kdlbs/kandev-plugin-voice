@@ -7,6 +7,7 @@
  * `plugin-settings` slot with local structural styles.
  */
 import { useEffect, useState } from "react";
+import { TestButton } from "./test-button";
 import { useProvider } from "./provider";
 import { host } from "./host";
 import { DictationCheck } from "./dictation-check";
@@ -407,7 +408,17 @@ function DictationSection({
         ))}
 
       <details className="kv-fold">
-        <summary style={{ minHeight: coarsePointer ? 44 : 28 }}>{t("settingsRecording")}</summary>
+        <summary
+          style={{
+            cursor: "pointer",
+            paddingBlock: 10,
+            fontSize: 14,
+            fontWeight: 500,
+            minHeight: coarsePointer ? 44 : 28,
+          }}
+        >
+          {t("settingsRecording")}
+        </summary>
         {coarsePointer ? (
           <SettingsRowView
             label={t("settingsActivationLabel")}
@@ -468,41 +479,73 @@ function DictationSection({
   );
 }
 
-function ProviderTest({ model }: { model: RealtimeModel }) {
+function ProviderTest({ model, dirty }: { model: RealtimeModel; dirty?: boolean }) {
   const { status, test } = useProvider(model);
   const touch = useCoarsePointer();
   return (
-    <div className="kv-provider-check">
-      <button
-        type="button"
-        className="kv-test-provider"
-        style={{ minHeight: touch ? 44 : 28 }}
+    <div
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        gap: 10,
+        alignItems: "center",
+        marginBlock: 12,
+        fontSize: 13,
+      }}
+    >
+      <TestButton
+        touch={touch}
         onClick={test}
-        disabled={status === "testing"}
+        disabled={dirty || status === "testing" || status === "missing-key"}
       >
         {t("testConnection")}
-      </button>
+      </TestButton>
       <span role="status">
-        {
-          {
-            ready: t("providerReady"),
-            "missing-key": t("providerMissing"),
-            untested: t("providerUntested"),
-            testing: t("providerTesting"),
-            failed: t("providerFailed"),
-          }[status]
-        }
+        {dirty
+          ? t("settingsSaveBeforeTest")
+          : {
+              ready: t("providerReady"),
+              "missing-key": t("providerMissing"),
+              untested: t("providerUntested"),
+              testing: t("providerTesting"),
+              failed: t("providerFailed"),
+            }[status]}
       </span>
+    </div>
+  );
+}
+
+type InstallationForm = PluginPersonalSettingsSlotProps["installationForm"];
+
+function OpenAISetup({ form, model }: { form: InstallationForm; model: RealtimeModel }) {
+  return (
+    <div style={{ display: "grid", gap: 12, paddingBlock: 12, fontSize: 13, lineHeight: 1.55 }}>
+      <div data-testid="voice-plugin-realtime-provider">
+        <a
+          href="https://platform.openai.com/api-keys"
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ textDecoration: "underline", textUnderlineOffset: 3, fontWeight: 500 }}
+        >
+          {t("settingsGetKey")}
+        </a>
+        <p style={{ marginTop: 4 }}>{t(form ? "settingsKeySteps" : "settingsKeyLegacy")}</p>
+        <p style={{ marginTop: 4, color: "var(--muted-foreground)" }}>{t("settingsKeyScope")}</p>
+      </div>
+      {form && <div ref={form.ref} data-testid="voice-installation-form" />}
+      <ProviderTest key={model + ":" + (form?.savedRevision ?? 0)} model={model} dirty={form?.dirty} />
     </div>
   );
 }
 
 function VoiceConversationsSection({
   admin,
+  form,
   settings,
   save,
 }: {
   admin: boolean;
+  form?: InstallationForm;
   settings: VoiceSettings;
   save: (patch: Parameters<typeof updateSettings>[0]) => void;
 }) {
@@ -512,6 +555,14 @@ function VoiceConversationsSection({
       title={t("settingsRealtimeConnectionLabel")}
       description={t("settingsVoiceConversationsDescription")}
     >
+      {admin ? (
+        <OpenAISetup form={form} model={settings.realtimeModel} />
+      ) : (
+        <p className="kv-help" data-testid="voice-plugin-realtime-provider">
+          {t("settingsRealtimeGuidance")}
+        </p>
+      )}
+      <h4 style={{ paddingTop: 12, fontSize: 14, fontWeight: 500 }}>{t("settingsPersonalVoice")}</h4>
       <SelectField<RealtimeModel>
         id="voice-plugin-realtime-model"
         label={t("settingsRealtimeModelLabel")}
@@ -520,7 +571,15 @@ function VoiceConversationsSection({
         options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
         onChange={(realtimeModel) => save({ realtimeModel })}
       />
-      <SelectField<RealtimeVoice>
+      <SwitchRow
+        id="voice-plugin-spoken-replies"
+        testId="voice-plugin-spoken-replies"
+        label={t("settingsSpokenReplies")}
+        help={t("settingsSpokenRepliesHelp")}
+        checked={settings.spokenReplies}
+        onChange={(spokenReplies) => save({ spokenReplies })}
+      />
+      {settings.spokenReplies && <SelectField<RealtimeVoice>
         id="voice-plugin-coordinator-voice"
         label={t("settingsCoordinatorVoiceLabel")}
         help={t("settingsCoordinatorVoiceHelp")}
@@ -530,11 +589,7 @@ function VoiceConversationsSection({
           label: value.charAt(0).toUpperCase() + value.slice(1),
         }))}
         onChange={(coordinatorVoice) => save({ coordinatorVoice })}
-      />
-      <p className="kv-help" data-testid="voice-plugin-realtime-provider">
-        {t("settingsRealtimeGuidance")}
-      </p>
-      {admin && <ProviderTest key={settings.realtimeModel} model={settings.realtimeModel} />}
+      />}
     </Section>
   );
 }
@@ -580,21 +635,32 @@ export function VoiceSettingsPage(props?: VoiceSettingsPageProps) {
       />
 
       {settings.enabled && (
-        <>
-          <DictationSection
+        <DictationSection
+          settings={settings}
+          save={save}
+          shortcutLink={slotProps?.shortcutLink?.("toggle-dictation") ?? null}
+        />
+      )}
+      {(settings.enabled || slotProps?.installationForm) && (
+        <details className="kv-fold">
+          <summary
+            style={{
+              cursor: "pointer",
+              paddingBlock: 10,
+              fontSize: 14,
+              fontWeight: 500,
+              minHeight: touch ? 44 : 28,
+            }}
+          >
+            {t("settingsVoiceConversationsTitle")}
+          </summary>
+          <VoiceConversationsSection
+            admin={slotProps?.isAdministrator ?? true}
+            form={slotProps?.installationForm}
             settings={settings}
             save={save}
-            shortcutLink={slotProps?.shortcutLink?.("toggle-dictation") ?? null}
           />
-          <details className="kv-fold">
-            <summary style={{ minHeight: touch ? 44 : 28 }}>{t("settingsVoiceConversationsTitle")}</summary>
-            <VoiceConversationsSection
-              admin={slotProps?.isAdministrator ?? true}
-              settings={settings}
-              save={save}
-            />
-          </details>
-        </>
+        </details>
       )}
     </div>
   );

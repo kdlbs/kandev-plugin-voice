@@ -115,6 +115,7 @@ export class CoordinatorVoiceConnection {
     private readonly scope: { taskId: string; sessionId: string },
     private readonly voice: RealtimeVoice,
     private readonly model: RealtimeModel = "default",
+    private readonly spokenReplies = true,
   ) {}
 
   async start(): Promise<void> {
@@ -201,7 +202,7 @@ export class CoordinatorVoiceConnection {
           this.audio.controls = false;
           this.setState("listening", LISTENING_TIMEOUT_MS, null);
         },
-      }, this.signal, this.voice);
+      }, this.signal, this.voice, this.spokenReplies);
       this.turn = turn;
       const receive = (event: object) => {
         void turn.receive(event).catch((error: unknown) =>
@@ -257,7 +258,7 @@ export class CoordinatorVoiceConnection {
         }
       });
       peer.addEventListener("track", ({ track }) => {
-        if (this.signal.aborted || track.kind !== "audio") return;
+        if (!this.spokenReplies || this.signal.aborted || track.kind !== "audio") return;
         this.output ??= new MediaStream();
         this.output.addTrack(track);
         this.audio.srcObject = this.output;
