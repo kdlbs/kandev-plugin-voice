@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0] - 2026-12-27
+
+### Changed
+
+- feat: simplify voice setup and follow task switches with optional spoken replies (#13) (8182326)
+
+
 ## [0.5.0] - 2026-12-27
 
 ### Changed
