@@ -35,6 +35,8 @@ This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the 
 3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The written prompt has a unique voice request ID. The plugin uses this ID to identify the answering turn.
 4. Use the microphone button to mute yourself. End the call to disconnect. On a host with turn interruption enabled, say **“Stop the agent’s current turn”** to stop its work and keep talking. On older hosts, use Kandev’s native agent stop control.
 
+For an editable prompt, enable **Draft before sending** under **Voice conversations** and select **Test connection**. This mode uses OpenAI GPT-Live-Transcribe with the Realtime key. Start **Talk to agent** and speak. Complete words appear at your cursor. Pause to finish the last word, then review or edit the draft. Click Send or say **“Kandev, send”** or **“Kandev, send message”** as a separate phrase. Pauses alone never submit the draft. The toolbar keeps mute and stop available while typing. Replies appear in chat.
+
 Turn off **Spoken replies** under **Voice conversations** to keep using the microphone and read agent replies in chat. Short conversational answers appear in the call panel. The setting applies to your next connection. Live instructions can still go directly to the agent. Use dictation for draft review before sending.
 
 When you switch tasks in the sidebar, the plugin closes the old connection and tries to reconnect to the selected task chat for up to five seconds. Wait for **Listening** before speaking again. Microphone mute carries over. Unfinished speech is discarded, and submitted work and replies stay in the original task. Quick Chat does not follow task changes.
@@ -286,3 +288,22 @@ key in the plugin's operator settings. The browser engines do not need this key.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+### Personal usage and costs
+
+On hosts with the cost estimates API, open **Usage and costs** in Voice Mode settings
+and enable **Track my voice usage**. This defaults to off. Today, Last 7 days,
+This month, and All time use UTC. Clear history removes your estimates across tasks.
+Disabling tracking stops new entries and keeps history.
+
+The plugin saves identifiers, model, date, duration and estimated amounts in Kandev.
+Accounting stores no prompts, transcripts, or recordings. Session Cost can include
+your estimates alongside the agent's charges. Settings tests and abandoned creation
+forms stay personal. Successful task creation associates its charges with the task.
+Each connection or recording keeps its original task and session when you switch.
+
+The estimates use OpenAI list prices at capture time. Live transcription uses elapsed
+unmuted streaming time, recorded Whisper uses clip duration, and Realtime uses response
+token counts including cached input. Interruptions, late responses, network failures,
+provider discounts and rounding can change the final bill. Unknown rates are unpriced.
+No OpenAI organization reporting key is needed.

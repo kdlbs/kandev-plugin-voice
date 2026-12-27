@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearHost, type PluginComposerSlotProps } from "./host";
-import { resetActions } from "./active-action";
+import { resetActions, toggleFocusedAction } from "./active-action";
 import type { DictationSnapshot } from "./dictation";
 import type { VoiceSettings } from "./settings";
 
@@ -500,6 +500,22 @@ describe("Voice composer Action compatibility", () => {
 });
 
 describe("stock conversation voice action", () => {
+  it("keeps live voice and keyboard dictation available with the idle microphone hidden", async () => {
+    actionHarness.settings.showDictationButton = false;
+    const props = makeSlotProps();
+    const view = renderAction({ ...props, activeSessionId: null });
+    fakeHost.context = { getActiveWorkspaceId: () => "workspace", getWorkspaceIds: () => [] };
+    fakeHost.api.invokeAction = vi.fn().mockResolvedValue({ status: "ready" });
+    view.rerender(React.createElement(VoiceComposerAction, { slotProps: props }));
+    expect(await screen.findByRole("button", { name: "Talk to agent" })).toBeTruthy();
+    expect(screen.queryByTestId("voice-plugin-button")).toBeNull();
+    act(() => { expect(toggleFocusedAction()).toBe(true); });
+    expect(screen.getByTestId("voice-plugin-button").getAttribute("data-state")).toBe("recording");
+    fireEvent.click(screen.getByTestId("voice-plugin-button"));
+    expect(screen.queryByTestId("voice-plugin-button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Talk to agent" })).toBeTruthy();
+  });
+
   it("only exposes Talk to agent for a tested provider and an open session", async () => {
     const props = makeSlotProps();
     const { rerender } = renderAction(props);

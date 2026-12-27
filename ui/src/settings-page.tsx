@@ -7,6 +7,7 @@
  * `plugin-settings` slot with local structural styles.
  */
 import { useEffect, useState } from "react";
+import { CostHistory } from "./cost-history";
 import { TestButton } from "./test-button";
 import { useProvider } from "./provider";
 import { host } from "./host";
@@ -16,9 +17,12 @@ import { LANGUAGE_OPTIONS } from "./languages";
 import { formatApproxSize, WHISPER_WEB_MODELS } from "./models";
 import { t, type StringKey } from "./strings";
 import {
+  DRAFT_MODEL,
+  type CallModel,
   REALTIME_MODELS,
   REALTIME_VOICES,
   updateSettings,
+  type IdleTimeout,
   type RealtimeModel,
   type RealtimeVoice,
   type VoiceEngine,
@@ -353,6 +357,15 @@ function DictationSection({
       title={t("settingsDictationTitle")}
       description={t("settingsDictationDescription")}
     >
+      <SwitchRow
+        id="voice-plugin-show-dictation-button"
+        testId="voice-plugin-show-dictation-button"
+        label={t("settingsShowDictationButton")}
+        help={t("settingsShowDictationButtonHelp")}
+        checked={settings.showDictationButton}
+        onChange={(showDictationButton) => save({ showDictationButton })}
+      />
+
       <SelectField
         id="voice-plugin-language"
         label={t("settingsLanguageLabel")}
@@ -479,7 +492,7 @@ function DictationSection({
   );
 }
 
-function ProviderTest({ model, dirty }: { model: RealtimeModel; dirty?: boolean }) {
+function ProviderTest({ model, dirty }: { model: CallModel; dirty?: boolean }) {
   const { status, test } = useProvider(model);
   const touch = useCoarsePointer();
   return (
@@ -517,7 +530,7 @@ function ProviderTest({ model, dirty }: { model: RealtimeModel; dirty?: boolean 
 
 type InstallationForm = PluginPersonalSettingsSlotProps["installationForm"];
 
-function OpenAISetup({ form, model }: { form: InstallationForm; model: RealtimeModel }) {
+function OpenAISetup({ form, model }: { form: InstallationForm; model: CallModel }) {
   return (
     <div style={{ display: "grid", gap: 12, paddingBlock: 12, fontSize: 13, lineHeight: 1.55 }}>
       <div data-testid="voice-plugin-realtime-provider">
@@ -556,30 +569,51 @@ function VoiceConversationsSection({
       description={t("settingsVoiceConversationsDescription")}
     >
       {admin ? (
-        <OpenAISetup form={form} model={settings.realtimeModel} />
+        <OpenAISetup form={form} model={settings.draftBeforeSending ? DRAFT_MODEL : settings.realtimeModel} />
       ) : (
         <p className="kv-help" data-testid="voice-plugin-realtime-provider">
           {t("settingsRealtimeGuidance")}
         </p>
       )}
       <h4 style={{ paddingTop: 12, fontSize: 14, fontWeight: 500 }}>{t("settingsPersonalVoice")}</h4>
-      <SelectField<RealtimeModel>
+      <SwitchRow
+        id="voice-plugin-live-draft"
+        testId="voice-plugin-live-draft"
+        label={t("settingsLiveDraft")}
+        help={t("settingsLiveDraftHelp")}
+        checked={settings.draftBeforeSending}
+        onChange={(draftBeforeSending) => save({ draftBeforeSending })}
+      />
+      {!settings.draftBeforeSending && <SelectField<RealtimeModel>
         id="voice-plugin-realtime-model"
         label={t("settingsRealtimeModelLabel")}
         help={t("settingsRealtimeModelHelp")}
         selected={settings.realtimeModel}
         options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
         onChange={(realtimeModel) => save({ realtimeModel })}
+      />}
+      <SelectField<IdleTimeout>
+        id="voice-plugin-idle-timeout"
+        label={t("settingsIdleTimeout")}
+        help={t("settingsIdleTimeoutHelp")}
+        selected={settings.idleTimeout}
+        options={[
+          { value: "45s", label: t("settingsIdle45s") },
+          { value: "5m", label: t("settingsIdle5m") },
+          { value: "30m", label: t("settingsIdle30m") },
+          { value: "never", label: t("settingsIdleNever") },
+        ]}
+        onChange={(idleTimeout) => save({ idleTimeout })}
       />
-      <SwitchRow
+      {!settings.draftBeforeSending && <SwitchRow
         id="voice-plugin-spoken-replies"
         testId="voice-plugin-spoken-replies"
         label={t("settingsSpokenReplies")}
         help={t("settingsSpokenRepliesHelp")}
         checked={settings.spokenReplies}
         onChange={(spokenReplies) => save({ spokenReplies })}
-      />
-      {settings.spokenReplies && <SelectField<RealtimeVoice>
+      />}
+      {!settings.draftBeforeSending && settings.spokenReplies && <SelectField<RealtimeVoice>
         id="voice-plugin-coordinator-voice"
         label={t("settingsCoordinatorVoiceLabel")}
         help={t("settingsCoordinatorVoiceHelp")}
@@ -603,6 +637,7 @@ export function VoiceSettingsPage(props?: VoiceSettingsPageProps) {
   const touch = useCoarsePointer();
   const { Alert, AlertDescription } = ui();
   const settings = useVoiceSettings();
+  const [showHistory, setShowHistory] = useState(false);
   const [secureContext, setSecureContext] = useState(true);
 
   useEffect(() => {
@@ -662,6 +697,14 @@ export function VoiceSettingsPage(props?: VoiceSettingsPageProps) {
           />
         </details>
       )}
+      {host().api.supportsCostEstimates && <details className="kv-fold" onToggle={e => setShowHistory(e.currentTarget.open)}>
+        <summary style={{ cursor: "pointer", paddingBlock: 10, fontSize: 14, fontWeight: 500 }}>{t("usageTitle")}</summary>
+        <SwitchRow id="voice-track-costs" testId="voice-track-costs"
+          label={t("usageTrack")}
+          help={t("usageTrackHelp")}
+          checked={settings.trackCosts} onChange={trackCosts => save({ trackCosts })} />
+        {showHistory && <CostHistory />}
+      </details>}
     </div>
   );
 }

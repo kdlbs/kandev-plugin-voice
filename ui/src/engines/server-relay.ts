@@ -34,6 +34,7 @@ export async function transcribeViaServer(
   blob: Blob,
   filename: string,
   signal?: AbortSignal,
+  onModel?: (model: string) => void,
 ): Promise<string> {
   const formData = new FormData();
   formData.append("audio", blob, filename);
@@ -49,7 +50,8 @@ export async function transcribeViaServer(
   if (!response.ok) {
     throw new TranscribeError(await errorMessage(response), response.status);
   }
-  const parsed = (await response.json()) as { text?: unknown };
+  const parsed = (await response.json()) as { text?: unknown; billingModel?: unknown };
+  onModel?.(parsed.billingModel === "whisper-1" ? "whisper-1" : "custom-server");
   return typeof parsed.text === "string" ? parsed.text.trim() : "";
 }
 

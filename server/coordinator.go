@@ -19,6 +19,7 @@ import (
 
 const (
 	coordinatorEndpoint  = "https://api.openai.com/v1/realtime/calls"
+	liveDraftModel       = "gpt-live-transcribe"
 	defaultRealtimeModel = "gpt-realtime-2.1-mini"
 	sdpMediaType         = "application/sdp"
 	maxSDPBytes          = 64 << 10
@@ -61,10 +62,6 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, raw []byte) *plu
 			"Choose a supported OpenAI Realtime model.")
 	}
 
-	body, contentType, err := buildCoordinatorCall([]byte(offer.SDP), model)
-	if err != nil {
-		return voiceActionResponse(http.StatusInternalServerError, "could not prepare voice signaling")
-	}
 	client := http.Client{Timeout: 20 * time.Second}
 	if p.httpClient != nil {
 		client.Transport = p.httpClient.Transport
@@ -73,6 +70,20 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, raw []byte) *plu
 		return http.ErrUseLastResponse
 	}
 
+	var body io.Reader
+	var contentType string
+	if model == liveDraftModel {
+		secret, failure := draftSessionSecret(ctx, &client, key)
+		if failure != nil {
+			return failure
+		}
+		key, body, contentType = secret, strings.NewReader(offer.SDP), sdpMediaType
+	} else {
+		body, contentType, err = buildCoordinatorCall([]byte(offer.SDP), model)
+		if err != nil {
+			return voiceActionResponse(http.StatusInternalServerError, "could not prepare voice signaling")
+		}
+	}
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, coordinatorEndpoint, body)
 	if err != nil {
 		return voiceActionResponse(http.StatusInternalServerError, "could not prepare voice signaling")
@@ -103,6 +114,34 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, raw []byte) *plu
 		},
 		Body: answer,
 	}
+}
+
+// Transcription-only WebRTC sessions use a scoped client secret. Keep both
+// credentials on the server and return only the SDP answer to the browser.
+func draftSessionSecret(ctx context.Context, client *http.Client, key string) (string, *pluginsdk.PluginActionResponse) {
+	const session = `{"session":{"type":"transcription","audio":{"input":{"transcription":{"model":"` + liveDraftModel + `"},"turn_detection":null}}}}`
+	unavailable := coordinatorSignalError(http.StatusBadGateway, "openai_unavailable", "Could not start live transcription.")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai.com/v1/realtime/client_secrets", strings.NewReader(session))
+	if err != nil {
+		return "", unavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", unavailable
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", coordinatorUpstreamError(resp)
+	}
+	var result struct {
+		Value string `json:"value"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, maxSDPBytes)).Decode(&result) != nil || result.Value == "" {
+		return "", unavailable
+	}
+	return result.Value, nil
 }
 
 func coordinatorUpstreamError(resp *http.Response) *pluginsdk.PluginActionResponse {
@@ -150,7 +189,7 @@ func coordinatorSignalError(status int, code, message string) *pluginsdk.PluginA
 
 func realtimeModel(requested string, configured any) (string, int) {
 	if requested != "" {
-		if !supportsRealtimeModel(requested) {
+		if requested != liveDraftModel && !supportsRealtimeModel(requested) {
 			return "", http.StatusBadRequest
 		}
 		return requested, http.StatusOK

@@ -85,7 +85,11 @@ func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookR
 	// keys and request headers never reach the log.
 	log.Printf("voice: transcribed %d bytes into %d characters", len(audio), len(text))
 
-	body, err := json.Marshal(map[string]string{"text": text})
+	result := map[string]string{"text": text}
+	if transcriber.endpoint == defaultEndpoint && transcriber.model == defaultModel {
+		result["billingModel"] = defaultModel
+	}
+	body, err := json.Marshal(result)
 	if err != nil {
 		return jsonError(http.StatusInternalServerError, "failed to encode transcript"), nil
 	}

@@ -63,6 +63,7 @@ export type UseDictationResult = {
 };
 
 export type UseDictationOptions = {
+  costs?: import("./costs").VoiceCosts;
   continuous?: boolean;
   /** A settings check must never report success from a different engine. */
   testEngine?: ResolvedEngine;
@@ -85,9 +86,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   // Latest-value refs so the controller, which outlives any single render,
   // always reads current settings and callbacks.
-  const latest = useRef({ settings, engine, onTranscript: options.onTranscript, onError: options.onError });
+  const latest = useRef({ settings, engine, costs: options.costs, onTranscript: options.onTranscript, onError: options.onError });
   useLayoutEffect(() => {
-    latest.current = { settings, engine, onTranscript: options.onTranscript, onError: options.onError };
+    latest.current = { settings, engine, costs: options.costs, onTranscript: options.onTranscript, onError: options.onError };
   });
 
   const controller = useMemo(
@@ -100,6 +101,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
           language: latest.current.settings.language,
           whisperWebModel: latest.current.settings.whisperWebModel,
         }),
+        readCosts: () => latest.current.costs,
         onCapture: options.onCapture,
         onSpeechError: options.onSpeechError,
         onTranscript: (text) => latest.current.onTranscript(text),

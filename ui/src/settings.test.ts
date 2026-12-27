@@ -41,11 +41,15 @@ describe("normalizeSettings", () => {
       }),
     ).toEqual({
       enabled: false,
+      draftBeforeSending: false,
+      trackCosts: false,
+      showDictationButton: true,
       engine: "whisperWeb",
       language: "pt-PT",
       mode: "hold",
       autoSend: true,
       whisperWebModel: "small",
+      idleTimeout: "45s",
       spokenReplies: true,
       coordinatorVoice: "cedar",
       realtimeModel: "gpt-realtime-2.1",
@@ -61,6 +65,7 @@ describe("normalizeSettings", () => {
       enabled: "yes",
       autoSend: 1,
       coordinatorVoice: "nova",
+      idleTimeout: "infinite",
       realtimeModel: "unknown",
     });
     expect(result).toEqual(DEFAULT_SETTINGS);

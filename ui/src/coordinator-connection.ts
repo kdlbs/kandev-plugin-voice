@@ -1,8 +1,10 @@
+import { VoiceCosts, type UsageEvent } from "./costs";
+import { LiveDraft } from "./live-draft";
 import { CoordinatorVoiceTurn } from "./coordinator-turn";
 import { mapMicError } from "./errors";
-import { host, type NativeVoiceActions } from "./host";
+import { host, type NativeVoiceActions, type PluginComposerCapability } from "./host";
 import { t, type StringKey } from "./strings";
-import type { RealtimeModel, RealtimeVoice } from "./settings";
+import { DRAFT_MODEL, getSettings, IDLE_TIMEOUT_MS, type RealtimeModel, type RealtimeVoice } from "./settings";
 
 export type CoordinatorVoiceState =
   | "checking-access"
@@ -21,6 +23,7 @@ export type CoordinatorVoiceState =
   | "idle";
 
 type Callbacks = NativeVoiceActions & {
+  draft?: PluginComposerCapability;
   onState(state: CoordinatorVoiceState): void;
   onCaption(text: string): void;
   onError(message: string): void;
@@ -86,14 +89,13 @@ async function signalingError(response: Response): Promise<string> {
   return t("coordinatorVoiceSignalingFailed", { status: response.status });
 }
 
-const LISTENING_TIMEOUT_MS = 45_000;
-
 const UPLINK_STATES = new Set<CoordinatorVoiceState>([
   "listening", "waiting", "preparing-reply", "speaking", "playback-blocked",
 ]);
 
 /** Owns one interactive WebRTC session and all its audio and requests. */
 export class CoordinatorVoiceConnection {
+  private readonly idleTimeoutMs = IDLE_TIMEOUT_MS[getSettings().idleTimeout];
   private readonly controller = new AbortController();
   private readonly signal = this.controller.signal;
   private peer: RTCPeerConnection | null = null;
@@ -101,13 +103,15 @@ export class CoordinatorVoiceConnection {
   private microphone: MediaStream | null = null;
   private output: MediaStream | null = null;
   private eventChannel: RTCDataChannel | null = null;
-  private turn: CoordinatorVoiceTurn | undefined;
+  private turn: CoordinatorVoiceTurn | LiveDraft | undefined;
   private requestMicrophone: (() => void) | undefined;
   private state: CoordinatorVoiceState = "idle";
   private userMuted = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private speaking = false;
   private playbackEpoch = 0;
+
+  private readonly costs: VoiceCosts;
 
   constructor(
     private readonly audio: HTMLAudioElement,
@@ -116,7 +120,7 @@ export class CoordinatorVoiceConnection {
     private readonly voice: RealtimeVoice,
     private readonly model: RealtimeModel = "default",
     private readonly spokenReplies = true,
-  ) {}
+  ) { this.costs = new VoiceCosts(scope, false, model); }
 
   async start(): Promise<void> {
     if (this.signal.aborted || this.started) return;
@@ -155,59 +159,77 @@ export class CoordinatorVoiceConnection {
         this.audio.controls = false;
         this.setState("speaking", 120_000);
       }, { signal: this.signal });
-      const turn = new CoordinatorVoiceTurn({
-        onCaption: this.callbacks.onCaption,
-        ask: this.callbacks.ask,
-        getActivity: this.callbacks.getActivity,
-        interrupt: canInterrupt ? this.callbacks.interrupt : undefined,
-        send: (event) => {
-          if (channel.readyState !== "open") throw new Error(t("coordinatorVoiceFailed"));
-          channel.send(JSON.stringify(event));
-        },
-        listen: async () => {
-          const track = this.microphone?.getAudioTracks()[0];
-          if (!track) throw new Error(t("errNoMicrophone"));
-          if (!microphoneAttached) {
-            try {
-              await sender.replaceTrack(track);
-              microphoneAttached = true;
-            } catch {
-              throw new Error(t("coordinatorVoiceMicrophoneAttachFailed"));
-            }
+      const send = (event: object) => {
+        if (channel.readyState !== "open") throw new Error(t("coordinatorVoiceFailed"));
+        channel.send(JSON.stringify(event));
+      };
+      const listen = async () => {
+        const track = this.microphone?.getAudioTracks()[0];
+        if (!track) throw new Error(t("errNoMicrophone"));
+        if (!microphoneAttached) {
+          try {
+            await sender.replaceTrack(track);
+            microphoneAttached = true;
+          } catch {
+            throw new Error(t("coordinatorVoiceMicrophoneAttachFailed"));
           }
-          if (this.signal.aborted) return;
-          this.speaking = false;
-          this.audio.controls = false;
-          this.setState("listening", LISTENING_TIMEOUT_MS, null);
-        },
-        stopListening: () => {
-          this.setState("processing", 120_000);
-        },
-        beginNativeWait: () => {
-          this.setState("waiting");
-        },
-        beginReply: () => {
-          this.setState("preparing-reply", 120_000);
-        },
-        play: () => {
-          this.speaking = true;
-          this.playbackEpoch++;
-          this.audio.muted = false;
-          this.playAudio();
-          this.setState("speaking", 120_000);
-        },
-        interruptPlayback: () => {
-          this.speaking = false;
-          this.audio.muted = true;
-          this.audio.controls = false;
-          this.setState("listening", LISTENING_TIMEOUT_MS, null);
-        },
-      }, this.signal, this.voice, this.spokenReplies);
+        }
+        if (this.signal.aborted) return;
+        this.speaking = false;
+        this.audio.controls = false;
+        this.setState("listening", this.idleTimeoutMs, null);
+      };
+      const draft = this.callbacks.draft;
+      const turn = draft ? new LiveDraft(draft, this.signal, send, message => this.fail(message))
+        : new CoordinatorVoiceTurn({
+          onCaption: this.callbacks.onCaption,
+          ask: this.callbacks.ask,
+          getActivity: this.callbacks.getActivity,
+          interrupt: canInterrupt ? this.callbacks.interrupt : undefined,
+          send,
+          listen,
+          stopListening: () => {
+            this.setState("processing", 120_000);
+          },
+          beginNativeWait: () => {
+            this.setState("waiting");
+          },
+          beginReply: () => {
+            this.setState("preparing-reply", 120_000);
+          },
+          play: () => {
+            this.speaking = true;
+            this.playbackEpoch++;
+            this.audio.muted = false;
+            this.playAudio();
+            this.setState("speaking", 120_000);
+          },
+          interruptPlayback: () => {
+            this.speaking = false;
+            this.audio.muted = true;
+            this.audio.controls = false;
+            this.setState("listening", this.idleTimeoutMs, null);
+          },
+        }, this.signal, this.voice, this.spokenReplies);
       this.turn = turn;
-      const receive = (event: object) => {
-        void turn.receive(event).catch((error: unknown) =>
-          this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed")),
-        );
+      const receive = async (event: { type?: unknown }) => {
+        try {
+          if (turn instanceof LiveDraft) {
+            if (event.type === "session.created") {
+              await listen();
+              if (!this.signal.aborted && this.microphone) turn.monitor(this.microphone);
+            } else if (!this.userMuted || event.type === "error") {
+              if (event.type === "conversation.item.input_audio_transcription.delta") {
+                this.setDeadline(this.idleTimeoutMs, null);
+              }
+              turn.receive(event);
+            }
+          } else {
+            await turn.receive(event);
+          }
+        } catch (error) {
+          this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed"));
+        }
       };
       let sessionCreated: object | null = null;
       const initialize = () => {
@@ -233,13 +255,20 @@ export class CoordinatorVoiceConnection {
           return;
         }
         if (!event || typeof event !== "object") return;
+        if (!draft) this.costs.receive(event as UsageEvent);
         if (this.userMuted && (
           event.type === "input_audio_buffer.speech_started" || event.type === "input_audio_buffer.committed"
         )) {
           turn.discardSpeechInput(event.item_id);
           return;
         }
-        if (event.type === "session.created") {
+        // A phrase can start just before the silence deadline. The committed
+        // turn installs the processing deadline and resumes listening afterwards.
+        if (event.type === "input_audio_buffer.speech_started" && this.state === "listening") {
+          clearTimeout(this.timer);
+        }
+        if (event.type === "session.created" || event.type === "transcription_session.created") {
+          event.type = "session.created";
           sessionCreated = event;
           initialize();
         } else {
@@ -258,7 +287,7 @@ export class CoordinatorVoiceConnection {
         }
       });
       peer.addEventListener("track", ({ track }) => {
-        if (!this.spokenReplies || this.signal.aborted || track.kind !== "audio") return;
+        if (draft || !this.spokenReplies || this.signal.aborted || track.kind !== "audio") return;
         this.output ??= new MediaStream();
         this.output.addTrack(track);
         this.audio.srcObject = this.output;
@@ -281,7 +310,7 @@ export class CoordinatorVoiceConnection {
       const answer = await host().api.fetch("actions/voice.signal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...this.scope, body: { sdp: sdpOffer, model: this.model === "default" ? undefined : this.model } }),
+        body: JSON.stringify({ ...this.scope, body: { sdp: sdpOffer, model: draft ? DRAFT_MODEL : this.model === "default" ? undefined : this.model } }),
         signal: this.signal,
       });
       if (this.signal.aborted) return;
@@ -344,10 +373,10 @@ export class CoordinatorVoiceConnection {
     if (this.signal.aborted || this.userMuted === muted) return;
     this.userMuted = muted;
     this.syncMicrophone();
-    if (this.state === "listening") this.setDeadline(LISTENING_TIMEOUT_MS, null);
+    if (this.state === "listening") this.setDeadline(this.idleTimeoutMs, null);
     if (muted) {
       try {
-        this.turn?.discardSpeechInput();
+        if (!(this.turn instanceof LiveDraft) || this.eventChannel?.readyState === "open") this.turn?.discardSpeechInput();
       } catch (error) {
         this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed"));
       }
@@ -356,6 +385,7 @@ export class CoordinatorVoiceConnection {
 
   stop(): void {
     if (this.signal.aborted) return;
+    this.costs.streaming(false);
     this.controller.abort();
     this.turn = undefined;
     clearTimeout(this.timer);
@@ -398,6 +428,7 @@ export class CoordinatorVoiceConnection {
 
   private syncMicrophone(): void {
     const enabled = !this.userMuted && UPLINK_STATES.has(this.state);
+    if (this.callbacks.draft) this.costs.streaming(enabled && this.state === "listening" && !this.signal.aborted);
     this.microphone?.getAudioTracks().forEach((track) => { track.enabled = enabled; });
   }
 

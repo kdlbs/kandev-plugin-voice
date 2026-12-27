@@ -11,6 +11,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import { IconLoader, IconMicrophone, IconPlayerStopFilled } from "./icons";
 import { host, type PluginComposerSlotProps } from "./host";
 import { registerAction, followAction, stopFollowing, type RegisteredAction } from "./active-action";
+import { VoiceCosts } from "./costs";
+import { isSendCommand } from "./live-draft";
 import { ChatVoiceAction } from "./chat-voice-action";
 import type { PluginActionElement, PluginActionProps } from "@kdlbs/plugin-sdk";
 import { useDictation, useIsCoarsePointer, useVoiceSettings } from "./use-dictation";
@@ -316,7 +318,7 @@ function EnabledVoiceComposerAction(props: PluginComposerSlotProps) {
     if (!transcriptScope || transcriptScope !== currentRunScope.current) return;
 
     const composer = composerRef.current;
-    const command = /^kan\s*dev[,.:!? -]+(?:send|enviar|envia)[.!?]*$/i.test(text.trim());
+    const command = isSendCommand(text);
     if (command && !autoSendRef.current) {
       void composer.submit().then(result => {
         if (result.status !== "submitted") host().toast.error(t("draftBlocked"));
@@ -344,7 +346,14 @@ function EnabledVoiceComposerAction(props: PluginComposerSlotProps) {
     else host().toast.error(error.message);
   }, []);
 
+  const costs = useMemo(() => new VoiceCosts({
+    taskId: props.taskId ?? undefined,
+    sessionId: props.activeSessionId ?? undefined,
+  }, props.surface === "task-create" && !props.taskId), [props.taskId, props.activeSessionId, props.surface]);
+  const register = props.registerTaskCreatedHandler;
+  useLayoutEffect(() => register?.(task => costs.created(task.id)), [register, costs]);
   const { supported, snapshot, start, stop, cancel } = useDictation({
+    costs,
     continuous,
     onTranscript,
     onError,
@@ -411,6 +420,12 @@ function EnabledVoiceComposerAction(props: PluginComposerSlotProps) {
     const base = t(TOOLTIP_KEY_BY_STATE[state]);
     return effectiveMode === "hold" && state === "idle" ? t("tooltipHold", { tooltip: base }) : base;
   }, [modelLoad, modelLabel, state, effectiveMode, continuous]);
+
+  // Keep the focus target mounted for the shortcut. Active recording and
+  // processing controls remain visible until dictation returns to idle.
+  if (!settings.showDictationButton && state === "idle") {
+    return <div ref={containerRef} style={{ position: "absolute" }} />;
+  }
 
   if (!supported) {
     return (

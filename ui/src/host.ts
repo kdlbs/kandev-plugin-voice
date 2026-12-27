@@ -45,6 +45,7 @@ export interface NativeVoiceActions {
 }
 
 export interface PluginComposerSlotProps {
+  registerTaskCreatedHandler?: (handler: (task: { id: string }) => void) => () => void;
   surface: PluginComposerSurface;
   presentation: PluginPresentation;
   taskId: string | null;
@@ -131,6 +132,8 @@ export interface PluginHostApi {
   useResponsiveBreakpoint?: SdkHostApi["useResponsiveBreakpoint"];
   api: {
     fetch(path: string, init?: RequestInit): Promise<Response>;
+    /** Per-user supplemental estimates via the cost-estimates HTTP resource. */
+    readonly supportsCostEstimates?: boolean;
     baseUrl: string;
     invokeAction?: SdkHostApi["api"]["invokeAction"];
   };
