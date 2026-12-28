@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0] - 2026-12-28
+
+### Changed
+
+- feat: redesign voice modes and composer controls (#15) (2c95450)
+
+
 ## [0.7.0] - 2026-12-27
 
 ### Changed
