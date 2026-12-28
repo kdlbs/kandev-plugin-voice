@@ -40,8 +40,8 @@ describe("normalizeSettings", () => {
         realtimeModel: "gpt-realtime-2.1",
       }),
     ).toEqual({
+      ...DEFAULT_SETTINGS,
       enabled: false,
-      draftBeforeSending: false,
       trackCosts: false,
       showDictationButton: true,
       engine: "whisperWeb",
@@ -174,5 +174,15 @@ describe("resetSettingsStore", () => {
     // A change delivered after teardown must not resurrect the old cache.
     host.storage.emit({ key: SETTINGS_KEY, value: { language: "fr-FR" } });
     expect(getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+
+it("migrates the old live draft toggle and recorded server engine", () => {
+  expect(normalizeSettings({ draftBeforeSending: true })).toMatchObject({
+    deviceEnabled: true, cloudEnabled: true, cloudEngine: "live", agentEnabled: false,
+  });
+  expect(normalizeSettings({ engine: "whisperServer" })).toMatchObject({
+    engine: "auto", deviceEnabled: false, cloudEnabled: true, cloudEngine: "recorded", agentEnabled: true,
   });
 });

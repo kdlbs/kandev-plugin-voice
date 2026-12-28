@@ -1,14 +1,10 @@
 # kandev-plugin-voice
 
-Voice Mode adds dictation to Kandev composers. The development build also lets you talk to the agent in an open chat.
+Voice Mode adds three independent controls to Kandev. Open **Settings → Plugins → Voice Mode** to enable the modes you want and choose separate toolbar buttons or a combined menu.
 
-The microphone button appears beside the existing composer controls in task
-chat, Quick Chat, task creation and new-session creation, on desktop and on a
-phone. On Kandev v0.97.0, the Quick Chat setup composer also exposes the plugin
-action. Dictate the opening prompt there, then start the session. Kandev inserts
-the transcript at your cursor and manages the draft and submission.
-
-![The kandev chat composer with the dictation button beside the native controls](docs/media/composer.png)
+- **Device dictation** uses browser speech or in-browser Whisper and inserts text at the cursor. In-browser Whisper processes audio locally after the first model download.
+- **Cloud dictation** can stream an editable draft with GPT-Live-Transcribe or transcribe a recording through the configured server. Live transcription requires an existing task or Quick Chat session. Device dictation and recorded cloud dictation also work in supported creation forms.
+- **Talk to agent** forwards voice requests to the selected task agent. Open **Available voice tools** in its settings card for the functions that the voice model can call.
 
 Press the microphone once to start dictating. With the default toggle mode
 and **Send after dictation** off, finished phrases appear at the caret.
@@ -16,7 +12,7 @@ Pause as long as you like. Say **“Kandev, send”** or **“Kandev, envia”**
 as a separate phrase to submit the current draft. In Create Task this invokes
 the form’s normal submit action. Press the microphone again to stop listening.
 
-The microphone follows the active task and the Create Task dialog. Wait for
+With **Keep listening when I switch tasks** enabled, the microphone follows the active task or Create Task dialog. Wait for
 the text to appear before switching. Switching drops an unfinished phrase
 to keep it out of the next draft. Hiding the tab stops listening. Hold mode
 and automatic submission keep their original one-recording behavior.
@@ -27,19 +23,19 @@ and automatic submission keep their original one-recording behavior.
 
 This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the launcher, call panel, captions, microphone mute, model selection, and Realtime connection.
 
-1. As an administrator, open **Settings → Plugins → Voice Mode → Voice conversations → OpenAI**.
+1. As an administrator, open **Settings → Plugins → Voice Mode → Talk to agent → OpenAI setup**.
    [Create an OpenAI API key](https://platform.openai.com/api-keys), paste it into
    **OpenAI API key** and save. Older Kandev hosts keep the form in **Installation settings**.
    Choose your conversation model and voice, then select **Test connection**. This checks OpenAI Realtime signaling without recording audio. Each administrator needs a successful test for the selected model before the call button appears. Retest after a plugin restart.
 2. As an instance administrator, open an ordinary task chat or Quick Chat with an existing session. Select **Talk to agent** beside the dictation microphone and allow microphone access.
-3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The written prompt has a unique voice request ID. The plugin uses this ID to identify the answering turn.
+3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The plugin uses a voice request ID to identify the answering turn. Current Kandev chat hides the ID from the displayed prompt.
 4. Use the microphone button to mute yourself. End the call to disconnect. On a host with turn interruption enabled, say **“Stop the agent’s current turn”** to stop its work and keep talking. On older hosts, use Kandev’s native agent stop control.
 
-For an editable prompt, enable **Draft before sending** under **Voice conversations** and select **Test connection**. This mode uses OpenAI GPT-Live-Transcribe with the Realtime key. Start **Talk to agent** and speak. Complete words appear at your cursor. Pause to finish the last word, then review or edit the draft. Click Send or say **“Kandev, send”** or **“Kandev, send message”** as a separate phrase. Pauses alone never submit the draft. The toolbar keeps mute and stop available while typing. Replies appear in chat.
+For an editable prompt, enable **Cloud dictation**, choose **Live · GPT-Live-Transcribe**, and select **Test transcription**. Start Cloud dictation from the composer and speak. Complete words appear at your cursor. Review or edit the draft, then click Send or say **“Kandev, send”** as a separate phrase. Pauses never submit the draft. Stop ends transcription and keeps the draft.
 
-Turn off **Spoken replies** under **Voice conversations** to keep using the microphone and read agent replies in chat. Short conversational answers appear in the call panel. The setting applies to your next connection. Live instructions can still go directly to the agent. Use dictation for draft review before sending.
+Turn off **Spoken replies** under **Talk to agent** to keep using the microphone and read agent replies in chat. Short conversational answers appear in the call panel. The setting applies to your next connection. Live instructions can still go directly to the agent. Use dictation for draft review before sending.
 
-When you switch tasks in the sidebar, the plugin closes the old connection and tries to reconnect to the selected task chat for up to five seconds. Wait for **Listening** before speaking again. Microphone mute carries over. Unfinished speech is discarded, and submitted work and replies stay in the original task. Quick Chat does not follow task changes.
+With that mode’s **Keep listening when I switch tasks** enabled, switching tasks closes the old connection and the plugin tries to reconnect to the selected task chat for up to five seconds. Wait for **Listening** before speaking again. Microphone mute carries over. Unfinished speech is discarded, and submitted work and replies stay in the original task. Quick Chat does not follow task changes.
 
 The browser streams microphone audio directly to OpenAI. When a request needs native work, the plugin sends the request through Kandev and returns the final response to the voice model. Voice calls can incur charges for both Realtime and the selected agent. See [stock-core integration findings](docs/stock-core/README.md) for limitations and the proposed host changes.
 
@@ -92,7 +88,7 @@ Only use an endpoint you trust. Browser speech and in-browser Whisper need no ke
 
 ![Sample transcript in the mobile dictation test](docs/media/dictation-test-mobile.png)
 
-Choose a language and engine in **Dictation**. Automatic shows the engine it
+Choose a language under **Language, recording, shortcuts and silence timeout** and an engine under **Device dictation**. Automatic shows the engine it
 will test. To check a specific local model, select **In-browser Whisper** and
 choose Tiny, Base or Small. Select **Test dictation**, allow the microphone
 and say a short phrase. Select **Stop & check** or wait ten seconds. Compare
@@ -102,7 +98,7 @@ voice commands or switches to a different engine.
 If the microphone is blocked, allow it in the browser's site settings.
 Browser speech can fail even with permission if the browser's service is
 unreachable. Whisper runs on-device after its initial model download.
-The separate **Voice conversations** section contains the Realtime model,
+**Talk to agent** contains the Realtime model,
 voice and connection test.
 
 The dictation shortcut defaults to `Cmd/Ctrl+Shift+M` and is rebindable under

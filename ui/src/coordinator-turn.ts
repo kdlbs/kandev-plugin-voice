@@ -2,11 +2,7 @@ import type { NativeVoiceActions } from "./host";
 import type { RealtimeVoice } from "./settings";
 import { t } from "./strings";
 
-const ASK_AGENT = "ask_agent";
-const ANSWER_IN_VOICE = "answer_in_voice";
-const WAIT_FOR_AGENT = "wait_for_agent";
-const GET_AGENT_ACTIVITY = "get_agent_activity";
-const INTERRUPT_AGENT = "interrupt_agent";
+import { ASK_AGENT, ANSWER_IN_VOICE, WAIT_FOR_AGENT, GET_AGENT_ACTIVITY, INTERRUPT_AGENT } from "./voice-tools";
 const QUESTION_PURPOSE = "coordinator_voice_question";
 const REPLY_PURPOSE = "coordinator_voice_reply";
 const ROUTING_INSTRUCTIONS = [

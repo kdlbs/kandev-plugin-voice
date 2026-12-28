@@ -16,6 +16,8 @@ export type RegisteredAction = {
   /** False while the action is disabled or its engine is unavailable. */
   usable: () => boolean;
   toggle: () => void;
+  mode?: "device" | "cloud";
+  shortcut?: boolean;
   resume?: () => void;
   cancel?: () => void;
   surface?: string;
@@ -63,7 +65,7 @@ function ancestorDistance(element: HTMLElement | null, target: Element): number 
 }
 
 /** Exposed for tests; production code goes through `toggleFocusedAction`. */
-export function selectTargetAction(activeElement: Element | null): RegisteredAction | null {
+export function selectTargetAction(activeElement: Element | null, mode?: RegisteredAction["mode"]): RegisteredAction | null {
   const visible = actions.filter(({ element }) =>
     element?.isConnected && !element.closest('[hidden], [inert], [aria-hidden="true"]') &&
     (typeof element.checkVisibility !== "function" || element.checkVisibility()));
@@ -72,7 +74,7 @@ export function selectTargetAction(activeElement: Element | null): RegisteredAct
   const candidates = creation.length ? creation : visible.filter(action =>
     action.surface !== "task-chat" || !active?.activeTaskId ||
     (action.taskId === active.activeTaskId && (!active.activeSessionId || action.sessionId === active.activeSessionId)));
-  const usable = candidates.filter(action => action.usable());
+  const usable = candidates.filter(action => action.usable() && (mode ? action.mode === mode : action.shortcut !== false));
   if (usable.length === 0) return null;
 
   if (activeElement) {
@@ -111,6 +113,7 @@ function activeTask() {
 
 let unsubscribe: (() => void) | undefined;
 let following = false;
+let followingMode: RegisteredAction["mode"];
 let owner: RegisteredAction | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
 
@@ -142,6 +145,7 @@ export function followAction(action: RegisteredAction) {
     }
   });
   following = true;
+  followingMode = action.mode;
   owner = action;
   document.addEventListener("focusin", followFocus);
   document.addEventListener("visibilitychange", onVisibility);
@@ -149,7 +153,7 @@ export function followAction(action: RegisteredAction) {
 
 function followFocus() {
   if (!following) return;
-  const target = selectTargetAction(document.activeElement);
+  const target = selectTargetAction(document.activeElement, followingMode);
   if (target === owner) return;
   owner?.cancel?.();
   owner = undefined;
