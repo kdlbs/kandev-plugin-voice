@@ -33,51 +33,39 @@ afterEach(() => {
   resetRelayProbe();
 });
 
-it("keeps dictation visible and groups the voice and Realtime model inside a disclosure", async () => {
+it("keeps mode switches, task switching preferences, and toolbar layout independent", async () => {
   const host = installFakeHost({
     ui: {
       Label: "label",
-      Switch: ({ id, checked, onCheckedChange }: { id: string; checked: boolean; onCheckedChange(value: boolean): void }) =>
-        createElement("button", { id, role: "switch", "aria-checked": checked, onClick: () => onCheckedChange(!checked) }),
+      Switch: ({ checked, onCheckedChange, ...props }: { checked: boolean; onCheckedChange(value: boolean): void }) =>
+        createElement("button", { ...props, role: "switch", "aria-checked": checked, onClick: () => onCheckedChange(!checked) }),
       Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
       SelectValue: () => useContext(SelectContext).value,
       Alert: "div", AlertDescription: "p",
     },
   });
+  const saved = () => host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`);
   render(createElement(VoiceSettingsPage));
-  const dictation = await screen.findByRole("region", { name: "Dictation" });
-  expect(within(dictation).getByLabelText("Language")).toBeTruthy();
-  expect(within(dictation).getByLabelText("Dictation engine")).toBeTruthy();
-  fireEvent.click(within(dictation).getByLabelText("Show dictation button"));
-  await waitFor(() => expect(
-    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
-  ).toMatchObject({ showDictationButton: false, enabled: true }));
-  const conversations = screen.getByText("Voice conversations");
-  expect(conversations.closest("details")?.open).toBe(false);
-  fireEvent.click(conversations);
-  const liveVoice = screen.getByRole("region", { name: "OpenAI" });
-  expect(within(liveVoice).getByLabelText("Voice").textContent).toBe("marin");
-  expect(within(liveVoice).getByLabelText("OpenAI Realtime model").textContent).toBe("default");
-  fireEvent.click(within(liveVoice).getByRole("button", { name: "GPT-Realtime-2.1" }));
-  await waitFor(() => expect(
-    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
-  ).toMatchObject({ realtimeModel: "gpt-realtime-2.1", engine: "auto" }));
-  expect(within(liveVoice).getByLabelText("End call after silence").textContent).toBe("45s");
-  fireEvent.click(within(liveVoice).getByRole("button", { name: "30 minutes" }));
-  await waitFor(() => expect(
-    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
-  ).toMatchObject({ idleTimeout: "30m" }));
-  fireEvent.click(within(liveVoice).getByLabelText("Spoken replies"));
-  await waitFor(() => expect(
-    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
-  ).toMatchObject({ spokenReplies: false, coordinatorVoice: "marin" }));
-  expect(within(liveVoice).queryByLabelText("Voice")).toBeNull();
-  fireEvent.click(within(liveVoice).getByLabelText("Draft before sending"));
-  await waitFor(() => expect(
-    host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`),
-  ).toMatchObject({ draftBeforeSending: true }));
-  expect(within(liveVoice).queryByLabelText("Spoken replies")).toBeNull();
-  expect(within(liveVoice).queryByLabelText("OpenAI Realtime model")).toBeNull();
+  const device = await screen.findByRole("region", { name: "Device dictation" });
+  const cloud = screen.getByRole("region", { name: "Cloud dictation" });
+  const talk = screen.getByRole("region", { name: "Talk to agent" });
+  expect(within(device).getByLabelText("Dictation engine")).toBeTruthy();
+  fireEvent.click(within(cloud).getByLabelText("Enable Cloud dictation"));
+  fireEvent.click(within(cloud).getByLabelText("Keep listening when I switch tasks"));
+  fireEvent.click(screen.getByRole("button", { name: "Combined menu" }));
+  expect(saved()).toMatchObject({
+    toolbar: "combined", cloudEnabled: true, cloudFollowsTasks: false,
+    deviceEnabled: true, deviceFollowsTasks: true, agentEnabled: true, agentFollowsTasks: true,
+  });
+  expect(within(talk).getByLabelText("Voice").textContent).toBe("marin");
+  fireEvent.click(within(talk).getByRole("button", { name: "GPT-Realtime-2.1" }));
+  fireEvent.click(within(talk).getByLabelText("Spoken replies"));
+  expect(saved()).toMatchObject({ realtimeModel: "gpt-realtime-2.1", spokenReplies: false });
+  expect(within(talk).queryByLabelText("Voice")).toBeNull();
+  const tools = within(talk).getByText("Available voice tools").closest("details");
+  expect(tools?.open).toBe(false);
+  expect(tools?.querySelectorAll("dt")).toHaveLength(5);
+  expect(within(cloud).getByText("Costs and examples").closest("details")?.open).toBe(false);
 });
 
 it("shows tap behavior on touch without changing the stored desktop mode", async () => {
@@ -210,7 +198,7 @@ it("shows engine help inline and keeps recording preferences collapsed", async (
   });
   render(createElement(VoiceSettingsPage));
   expect(await screen.findByText(/Uses the first available engine/)).toBeTruthy();
-  expect(screen.getByText("Recording and shortcuts").closest("details")?.open).toBe(false);
+  expect(screen.getByText("Language, recording, shortcuts and silence timeout").closest("details")?.open).toBe(false);
   expect(screen.queryByText(/Ask an administrator/)).toBeNull();
 });
 
@@ -235,7 +223,6 @@ it("checks Realtime signaling only on request without asking for microphone acce
   host.api.invokeAction = vi.fn().mockResolvedValueOnce({status: "untested"}).mockResolvedValue({status: "ready"});
   try {
     render(createElement(VoiceSettingsPage));
-    fireEvent.click(screen.getByText("Voice conversations"));
     const button = await screen.findByRole("button", {name: "Test connection"});
     expect(offer).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -268,7 +255,8 @@ it("mounts the host installation form only for admins and waits for Save before 
     {slotProps: {...slotProps, isAdministrator: admin}},
   );
   const view = render(page(true));
-  fireEvent.click(screen.getByText("Voice conversations"));
+  const setup = screen.getByText("OpenAI setup").closest("details")!;
+  setup.open = true;
   expect(ref).toHaveBeenCalledWith(screen.getByTestId("voice-installation-form"));
   expect(screen.getByRole("link", {name: /Create an API key/}).getAttribute("href")).toBe("https://platform.openai.com/api-keys");
   expect(screen.getByRole("button", {name: "Test connection"}).hasAttribute("disabled")).toBe(true);
@@ -276,7 +264,7 @@ it("mounts the host installation form only for admins and waits for Save before 
   view.rerender(page(false));
   expect(ref.mock.calls.at(-1)?.[0]).toBeNull();
   expect(screen.queryByTestId("voice-installation-form")).toBeNull();
-  expect(screen.queryByText("Test connection")).toBeNull();
+  expect(screen.queryByText("OpenAI setup")).toBeNull();
 });
 
 

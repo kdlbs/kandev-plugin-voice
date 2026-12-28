@@ -81,3 +81,20 @@ export function IconWaveform({ className }: IconProps) {
     </Svg>
   );
 }
+
+export function IconWriting({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M4 20h16M6 16l1-4L17 2l4 4L11 16zM15 4l4 4" />
+    </Svg>
+  );
+}
+
+export function IconInfo({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5m0-8h.01" />
+    </Svg>
+  );
+}

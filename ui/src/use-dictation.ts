@@ -34,10 +34,10 @@ export function resetRelayProbe(): void {
   relayKnown = null;
 }
 
-export function useServerRelayAvailable(): boolean | null {
+export function useServerRelayAvailable(enabled = true): boolean | null {
   const [available, setAvailable] = useState<boolean | null>(relayKnown);
   useEffect(() => {
-    if (relayKnown !== null) return;
+    if (!enabled || relayKnown !== null) return;
     let cancelled = false;
     relayProbe ??= serverRelayAvailable().then((result) => {
       relayKnown = result;
@@ -49,8 +49,8 @@ export function useServerRelayAvailable(): boolean | null {
     return () => {
       cancelled = true;
     };
-  }, []);
-  return available;
+  }, [enabled]);
+  return available ?? relayKnown;
 }
 
 export type UseDictationResult = {
@@ -65,6 +65,7 @@ export type UseDictationResult = {
 export type UseDictationOptions = {
   costs?: import("./costs").VoiceCosts;
   continuous?: boolean;
+  recordingMode?: "device" | "cloud";
   /** A settings check must never report success from a different engine. */
   testEngine?: ResolvedEngine;
   onCapture?: (stream: MediaStream) => void;
@@ -78,11 +79,10 @@ export type UseDictationOptions = {
 export function useDictation(options: UseDictationOptions): UseDictationResult {
   const settings = useVoiceSettings();
   const caps = useVoiceCapabilities();
-  const relayAvailable = useServerRelayAvailable();
-  const engine = useMemo(
-    () => resolveActiveEngine(settings.engine, caps, relayAvailable !== false),
-    [settings.engine, caps, relayAvailable],
-  );
+  const relayAvailable = useServerRelayAvailable(options.recordingMode !== "device" && !options.testEngine || options.testEngine === "whisperServer");
+  const engine = options.testEngine ?? (options.recordingMode === "cloud"
+    ? (caps.audioCapture && relayAvailable === true ? "whisperServer" : null)
+    : resolveActiveEngine(settings.engine, caps, options.recordingMode !== "device" && relayAvailable !== false));
 
   // Latest-value refs so the controller, which outlives any single render,
   // always reads current settings and callbacks.

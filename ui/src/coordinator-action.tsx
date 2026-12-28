@@ -3,7 +3,7 @@ import type { PluginActionProps } from "@kdlbs/plugin-sdk";
 import { CoordinatorVoiceConnection, type CoordinatorVoiceState } from "./coordinator-connection";
 import { host, maybeHost, type NativeVoiceActions, type PluginComposerCapability } from "./host";
 import type { RealtimeModel, RealtimeVoice } from "./settings";
-import { IconMicrophone, IconMicrophoneOff, IconPlayerStopFilled, IconWaveform } from "./icons";
+import { IconMicrophone, IconMicrophoneOff, IconPlayerStopFilled, IconWaveform, IconWriting } from "./icons";
 import { t, type StringKey } from "./strings";
 import { cancelHandoff, registerLiveTask, watchLiveTask } from "./live-task";
 import { activeVoiceSession, claimVoiceSession, releaseVoiceSession, subscribeVoiceSession } from "./voice-session";
@@ -57,6 +57,9 @@ export function CoordinatorVoiceAction({
   draft,
   spokenReplies = true,
   followTasks = false,
+  mode,
+  showActiveLabel = false,
+  onRunningChange,
 }: {
   coordinator: NativeVoiceActions;
   scope: { taskId: string; sessionId: string };
@@ -67,6 +70,9 @@ export function CoordinatorVoiceAction({
   draft?: PluginComposerCapability;
   spokenReplies?: boolean;
   followTasks?: boolean;
+  mode?: "cloud" | "agent";
+  showActiveLabel?: boolean;
+  onRunningChange?: (active: boolean) => void;
 }) {
   const [state, setState] = useState<CoordinatorVoiceState>("idle");
   const [caption, setCaption] = useState<Caption>({ text: "", newTextAt: 0 });
@@ -81,6 +87,10 @@ export function CoordinatorVoiceAction({
   const globalSession = useSyncExternalStore(subscribeVoiceSession, activeVoiceSession);
   const stop = useCallback(() => active.current?.stop(), []);
   const running = state !== "idle";
+  useLayoutEffect(() => {
+    onRunningChange?.(running);
+    return () => onRunningChange?.(false);
+  }, [running, onRunningChange]);
   const established = ESTABLISHED.has(state);
   const visibleCaption = (textOnly || state === "speaking" || state === "playback-blocked") ? caption : undefined;
   const status = draft && state === "listening" && !muted ? t("liveDraftListening") : running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
@@ -147,7 +157,7 @@ export function CoordinatorVoiceAction({
     }, scope, voice, model, spokenReplies);
     if (!claimVoiceSession(connection)) return;
     active.current = connection;
-    if (followTasks) watch.current = watchLiveTask(scope, () => mutedRef.current, stop);
+    watch.current = watchLiveTask({ ...scope, mode }, () => mutedRef.current, stop, followTasks);
     if (initiallyMuted) {
       mutedRef.current = true;
       setMuted(true);
@@ -158,7 +168,7 @@ export function CoordinatorVoiceAction({
   const toggle = () => active.current ? stop() : start(false);
 
   useLayoutEffect(() => {
-    if (followTasks && supported && !disabled) return registerLiveTask({ ...scope, start });
+    if (followTasks && supported && !disabled) return registerLiveTask({ ...scope, mode, start });
   });
 
   const { Action, Button, Popover, PopoverAnchor, PopoverContent } = host().ui as {
@@ -168,29 +178,34 @@ export function CoordinatorVoiceAction({
     PopoverAnchor?: React.ComponentType<Record<string, unknown>>;
     PopoverContent?: React.ComponentType<Record<string, unknown>>;
   };
-  const label = t(running ? "chatVoiceStop" : "chatVoiceStart");
+  const label = t(running ? "chatVoiceStop" : draft ? "modeCloud" : "chatVoiceStart");
   const otherSessionActive = globalSession !== null && globalSession !== active.current;
   const tooltip = !window.isSecureContext ? t("unavailableInsecure")
     : !supported ? t("coordinatorVoiceBrowser")
     : otherSessionActive ? t("chatVoiceAlreadyActive")
     : running ? `${status}. ${label}.` : label;
-  const testId = "voice-plugin-chat-voice";
+  const testId = draft ? "voice-plugin-cloud-live" : "voice-plugin-chat-voice";
   const icon = running
     ? <IconPlayerStopFilled className="kv-icon kv-icon--stop" />
-    : <IconWaveform className="kv-icon" />;
+    : draft ? <IconWriting className="kv-icon" /> : <IconWaveform className="kv-icon" />;
   const cannotStart = !running && (!supported || disabled || otherSessionActive);
   const busy = running && state !== "listening" && state !== "speaking" && state !== "playback-blocked";
   const muteLabel = t(muted ? "coordinatorVoiceUnmute" : "coordinatorVoiceMute");
   const MuteIcon = muted ? IconMicrophoneOff : IconMicrophone;
 
+  const activeText = showActiveLabel && running
+    ? (draft && state === "listening" ? t("modeLiveDraft") : status)
+    : undefined;
+
   const launcher = (
-    <div className="kv-action kv-coordinator-action">
+    <div className="kv-action kv-coordinator-action" data-active={!!activeText} data-touch={touch}>
       {typeof Action === "function" ? (
         <Action
           key="control"
           label={label}
           tooltip={tooltip}
           icon={icon}
+          text={activeText}
           tone={state === "listening" ? "danger" : "neutral"}
           pressed={running}
           busy={busy}
@@ -215,21 +230,8 @@ export function CoordinatorVoiceAction({
           data-state={state}
           onClick={toggle}
         >
-          {icon}
-        </Button>
-      )}
-      {draft && established && (
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          title={muteLabel}
-          aria-label={muteLabel}
-          aria-pressed={muted}
-          data-testid="voice-plugin-mute"
-          onClick={toggleMute}
-        >
-          <MuteIcon className="kv-icon" />
+          {activeText && <span key="text" className="kv-active-label">{activeText}</span>}
+          {activeText ? <span key="icon" className="kv-active-icon">{icon}</span> : icon}
         </Button>
       )}
       <audio
@@ -307,10 +309,10 @@ export function CoordinatorVoiceAction({
             <MuteIcon key="icon" className="kv-icon" />
             <span key="label">{t(muted ? "chatVoiceUnmuteShort" : "chatVoiceMuteShort")}</span>
           </Button>
-          <Button key="end" type="button" size="sm" variant="outline" aria-label={t("chatVoiceStop")} onClick={stop}>
+          {!showActiveLabel && <Button key="end" type="button" size="sm" variant="outline" aria-label={t("chatVoiceStop")} onClick={stop}>
             <IconPlayerStopFilled key="icon" className="kv-icon kv-icon--stop" />
             <span key="label">{t("chatVoiceEndShort")}</span>
-          </Button>
+          </Button>}
         </div>
       )}
     </section>

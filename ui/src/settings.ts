@@ -43,8 +43,17 @@ export const IDLE_TIMEOUT_MS: Record<IdleTimeout, number | undefined> = {
 export const DRAFT_MODEL = "gpt-live-transcribe";
 export type CallModel = RealtimeModel | typeof DRAFT_MODEL;
 
+export type VoiceMode = "device" | "cloud" | "agent";
+
 export type VoiceSettings = {
-  draftBeforeSending: boolean;
+  deviceEnabled: boolean;
+  cloudEnabled: boolean;
+  agentEnabled: boolean;
+  deviceFollowsTasks: boolean;
+  cloudFollowsTasks: boolean;
+  agentFollowsTasks: boolean;
+  cloudEngine: "live" | "recorded";
+  toolbar: "separate" | "combined";
   trackCosts: boolean;
   enabled: boolean;
   showDictationButton: boolean;
@@ -61,7 +70,14 @@ export type VoiceSettings = {
 };
 
 export const DEFAULT_SETTINGS: VoiceSettings = {
-  draftBeforeSending: false,
+  deviceEnabled: true,
+  cloudEnabled: false,
+  agentEnabled: true,
+  deviceFollowsTasks: true,
+  cloudFollowsTasks: true,
+  agentFollowsTasks: true,
+  cloudEngine: "live",
+  toolbar: "separate",
   trackCosts: false,
   enabled: true,
   showDictationButton: true,
@@ -91,15 +107,26 @@ function pick<T extends string>(value: unknown, allowed: readonly T[], fallback:
  */
 export function normalizeSettings(raw: unknown): VoiceSettings {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_SETTINGS };
-  const value = raw as Partial<Record<keyof VoiceSettings, unknown>>;
+  const value = raw as Partial<Record<keyof VoiceSettings | "draftBeforeSending", unknown>>;
+  const legacyLive = value.draftBeforeSending === true;
+  const legacyRecorded = value.engine === "whisperServer";
+  const flag = (key: keyof VoiceSettings, fallback: boolean) =>
+    typeof value[key] === "boolean" ? value[key] : fallback;
   return {
-    draftBeforeSending: value.draftBeforeSending === true,
+    deviceEnabled: flag("deviceEnabled", !legacyRecorded),
+    cloudEnabled: flag("cloudEnabled", legacyLive || legacyRecorded),
+    agentEnabled: flag("agentEnabled", !legacyLive),
+    deviceFollowsTasks: flag("deviceFollowsTasks", true),
+    cloudFollowsTasks: flag("cloudFollowsTasks", true),
+    agentFollowsTasks: flag("agentFollowsTasks", true),
+    cloudEngine: pick(value.cloudEngine, ["live", "recorded"], legacyLive || !legacyRecorded ? "live" : "recorded"),
+    toolbar: pick(value.toolbar, ["separate", "combined"], "separate"),
     trackCosts: value.trackCosts === true,
     enabled: typeof value.enabled === "boolean" ? value.enabled : DEFAULT_SETTINGS.enabled,
     showDictationButton: typeof value.showDictationButton === "boolean"
       ? value.showDictationButton
       : DEFAULT_SETTINGS.showDictationButton,
-    engine: pick(value.engine, ENGINES, DEFAULT_SETTINGS.engine),
+    engine: pick(legacyRecorded ? "auto" : value.engine, ENGINES, DEFAULT_SETTINGS.engine),
     language:
       typeof value.language === "string" && value.language.trim() !== ""
         ? value.language

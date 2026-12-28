@@ -19,7 +19,12 @@ export type UsageEvent = {
 const rates = {
   "gpt-realtime-2.1-mini": [10, 0.6, 0.8, 0.3, 0.06, 0.08, 20, 2.4],
   "gpt-realtime-2.1": [32, 4, 5, 0.4, 0.4, 0.5, 64, 24],
-};
+} as const;
+
+export function realtimeAudioRates(model: keyof typeof rates): { input: number; output: number } {
+  const [input, , , , , , output] = rates[model];
+  return { input, output };
+}
 
 export function realtimeNano(model: string, usage?: Usage) {
   const base = model.replace(/-\d{4}-\d{2}-\d{2}$/, "");

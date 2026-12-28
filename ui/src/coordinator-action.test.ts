@@ -255,3 +255,62 @@ it("reconnects a silent call to the selected task, preserving mic mute and clear
     vi.unstubAllGlobals();
   }
 });
+
+it("ends a voice call when its task is deselected and following is off", () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  let tasks = { activeTaskId: "a", activeSessionId: "1" };
+  const listeners = new Set<() => void>();
+  host.store = {
+    getState: () => ({ tasks }),
+    subscribe(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+  };
+  const view = render(createElement(CoordinatorVoiceAction, {
+    scope: { taskId: "a", sessionId: "1" }, coordinator: { ask: vi.fn() },
+    followTasks: false, disabled: false, touch: false, voice: "marin",
+  }));
+  try {
+    fireEvent.click(screen.getByTestId("voice-plugin-chat-voice"));
+    expect(screen.getByTestId("voice-plugin-chat-voice").getAttribute("data-state")).toBe("listening");
+    act(() => {
+      tasks = { activeTaskId: "b", activeSessionId: "2" };
+      [...listeners].forEach(cb => cb());
+    });
+    expect(screen.getByTestId("voice-plugin-chat-voice").getAttribute("data-state")).toBe("idle");
+    expect(listeners.size).toBe(0);
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("puts the live draft label inside the one button that stops transcription", () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  const view = render(createElement(CoordinatorVoiceAction, {
+    coordinator: { ask: vi.fn() }, scope: { taskId: "task", sessionId: "session" },
+    disabled: false, touch: false, voice: "marin", showActiveLabel: true,
+    draft: {
+      insertText: () => ({ status: "inserted" as const }),
+      focus: () => ({ status: "focused" as const }),
+      submit: async () => ({ status: "submitted" as const }),
+    },
+  }));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Cloud dictation" }));
+    const stop = screen.getByRole("button", { name: "End voice conversation" });
+    expect(within(stop).getByText("Live draft")).toBeTruthy();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(within(stop).getByText("Live draft"));
+    expect(screen.getByRole("button", { name: "Cloud dictation" })).toBeTruthy();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
