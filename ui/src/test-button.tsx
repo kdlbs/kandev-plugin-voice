@@ -19,8 +19,9 @@ export function TestButton({
     type: "button" as const,
     disabled,
     onClick,
+    className: "kv-test-button",
     style: {
-      minHeight: touch ? 44 : 28,
+      minHeight: touch ? 32 : 28,
       display: "inline-flex",
       alignItems: "center",
       gap: 6,

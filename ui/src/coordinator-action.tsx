@@ -1,21 +1,27 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PluginActionProps } from "@kdlbs/plugin-sdk";
-import { CoordinatorVoiceConnection, type CoordinatorVoiceState } from "./coordinator-connection";
+import { CoordinatorVoiceConnection, type CoordinatorVoiceState, type VoiceCallbacks } from "./coordinator-connection";
 import { host, maybeHost, type NativeVoiceActions, type PluginComposerCapability } from "./host";
 import type { RealtimeModel, RealtimeVoice } from "./settings";
 import { IconMicrophone, IconMicrophoneOff, IconPlayerStopFilled, IconWaveform, IconWriting } from "./icons";
 import { t, type StringKey } from "./strings";
 import { cancelHandoff, registerLiveTask, watchLiveTask } from "./live-task";
+import { registerAction, type RegisteredAction } from "./active-action";
+import { buildHoldHandlers } from "./hold-pointer";
+import { microphoneSound } from "./sounds";
 import { activeVoiceSession, claimVoiceSession, releaseVoiceSession, subscribeVoiceSession } from "./voice-session";
 
 const STATUS: Record<Exclude<CoordinatorVoiceState, "idle">, StringKey> = {
-  "checking-access": "chatVoiceCheckingAccess",
+  "checking-access": "voiceStarting",
   "awaiting-microphone": "chatVoiceAwaitingMicrophone",
   requesting: "coordinatorVoiceRequesting",
-  preparing: "coordinatorVoicePreparing",
-  signaling: "coordinatorVoiceSignaling",
-  connecting: "coordinatorVoiceConnecting",
-  initializing: "coordinatorVoiceInitializing",
+  // Connecting is one step to the user. Failures name the exact stage.
+  preparing: "voiceStarting",
+  signaling: "voiceStarting",
+  connecting: "voiceStarting",
+  initializing: "voiceStarting",
+  finishing: "voiceFinishing",
+  switching: "voiceSwitching",
   listening: "coordinatorVoiceListening",
   processing: "coordinatorVoiceProcessing",
   waiting: "coordinatorVoiceWaiting",
@@ -60,6 +66,9 @@ export function CoordinatorVoiceAction({
   mode,
   showActiveLabel = false,
   onRunningChange,
+  surface,
+  holdToTalk = false,
+  sendWhenFinished = false,
 }: {
   coordinator: NativeVoiceActions;
   scope: { taskId: string; sessionId: string };
@@ -73,11 +82,20 @@ export function CoordinatorVoiceAction({
   mode?: "cloud" | "agent";
   showActiveLabel?: boolean;
   onRunningChange?: (active: boolean) => void;
+  surface?: string;
+  /** Applies to the shortcut, and to the dictation button. */
+  holdToTalk?: boolean;
+  sendWhenFinished?: boolean;
 }) {
   const [state, setState] = useState<CoordinatorVoiceState>("idle");
   const [caption, setCaption] = useState<Caption>({ text: "", newTextAt: 0 });
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
+  const [micLive, setMicLive] = useState(false);
+  const [betweenPresses, setBetweenPresses] = useState(false);
+  const [askingPermission, setAskingPermission] = useState(false);
+  const launcherRef = useRef<HTMLDivElement>(null);
+  const holdPointer = useRef<number | null>(null);
   const [resumingDraft, setResumingDraft] = useState(false);
   const watch = useRef<ReturnType<typeof watchLiveTask>>(undefined);
   const [textOnly, setTextOnly] = useState(false);
@@ -95,8 +113,18 @@ export function CoordinatorVoiceAction({
   const established = ESTABLISHED.has(state);
   const reconnecting = resumingDraft && running && !established && state !== "awaiting-microphone";
   const visibleCaption = (textOnly || state === "speaking" || state === "playback-blocked") ? caption : undefined;
+  // A granted permission resolves at once. Only explain a prompt that stays.
+  useEffect(() => {
+    if (state !== "requesting") return;
+    const timer = setTimeout(() => setAskingPermission(true), 700);
+    return () => {
+      clearTimeout(timer);
+      setAskingPermission(false);
+    };
+  }, [state]);
   const status = reconnecting ? t("modeCloudReconnecting")
     : draft && state === "listening" && !muted ? t("liveDraftListening")
+    : betweenPresses && state === "listening" ? t("voiceHoldToSpeak")
     : running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
   useLayoutEffect(() => {
     const slot = captionSlot.current;
@@ -133,14 +161,19 @@ export function CoordinatorVoiceAction({
     };
   }, [stop]);
 
-  const start = (initiallyMuted: boolean, source: "manual" | "handoff") => {
-    if (!supported || disabled || !audio.current || activeVoiceSession()) return;
+  const start = (initiallyMuted: boolean, source: "manual" | "handoff", moved?: CoordinatorVoiceConnection) => {
+    if (!supported || disabled || !audio.current || activeVoiceSession()) {
+      moved?.stop();
+      return;
+    }
     cancelHandoff();
-    setResumingDraft(!!draft && source === "handoff");
+    setResumingDraft(!!draft && source === "handoff" && !moved);
     setTextOnly(!draft && !spokenReplies);
     setCaption({ text: "", newTextAt: 0 });
     setError("");
-    const connection = new CoordinatorVoiceConnection(audio.current, {
+    setBetweenPresses(!!moved?.isPaused);
+    let quiet = !!moved;
+    const callbacks: VoiceCallbacks = {
       draft,
       checkAvailable: coordinator.checkAvailable?.bind(coordinator),
       ask: (question, signal) => coordinator.ask(question, signal),
@@ -152,29 +185,72 @@ export function CoordinatorVoiceAction({
           watch.current = undefined;
           active.current = null;
           releaseVoiceSession(connection);
+          setMicLive(false);
+          setBetweenPresses(false);
           mutedRef.current = false;
           setMuted(false);
         }
         setState(next);
       },
       onError: setError,
+      onMicrophone: (live) => {
+        setMicLive(live);
+        // The microphone never went off while moving between tasks.
+        if (!quiet) microphoneSound(live);
+        quiet = false;
+      },
+      onFinished: ({ unsent, byCommand }) => {
+        if (!draft || !unsent || byCommand || !latest.current.sendWhenFinished) return;
+        // Let the composer take in the last words before it reads the draft.
+        requestAnimationFrame(() => {
+          void draft.submit().then((result) => {
+            if (result.status !== "submitted") maybeHost()?.toast.error(t("draftBlocked"));
+          });
+        });
+      },
       onCaption: (text) => setCaption((previous) => updateCaption(previous, text)),
-    }, scope, voice, model, spokenReplies);
+    };
+    const connection = moved ?? new CoordinatorVoiceConnection(audio.current, callbacks, scope, voice, model, spokenReplies);
     if (!claimVoiceSession(connection)) return;
     active.current = connection;
-    watch.current = watchLiveTask({ ...scope, mode }, () => mutedRef.current, stop, followTasks);
+    watch.current = watchLiveTask({ ...scope, mode }, () => mutedRef.current, connection, followTasks);
     if (initiallyMuted) {
       mutedRef.current = true;
       setMuted(true);
       connection.setMuted(true);
     }
-    void connection.start();
+    if (moved) moved.attach(audio.current, callbacks, scope);
+    else void connection.start();
   };
-  const toggle = () => active.current ? stop() : start(false, "manual");
+  // Stopping dictation keeps the last words. A second click stops at once.
+  const end = () => {
+    if (draft && state !== "finishing") active.current?.finish();
+    else stop();
+  };
+  const toggle = () => active.current ? end() : start(false, "manual");
+  const startedByPress = useRef(false);
+  const press = () => {
+    const current = active.current;
+    startedByPress.current = !current;
+    if (!current) start(false, "manual");
+    else if (draft) current.resume();
+    else {
+      current.setPaused(false);
+      setBetweenPresses(false);
+    }
+  };
+  const releasePress = (tap: boolean) => {
+    if (tap && startedByPress.current) stop();
+    else if (draft) active.current?.finish();
+    else if (active.current) {
+      active.current.setPaused(true);
+      setBetweenPresses(true);
+    }
+  };
 
   useLayoutEffect(() => {
     if (followTasks && supported && !disabled) {
-      return registerLiveTask({ ...scope, mode, start: muted => start(muted, "handoff") });
+      return registerLiveTask({ ...scope, mode, start: (muted, connection) => start(muted, "handoff", connection) });
     }
   });
 
@@ -185,27 +261,50 @@ export function CoordinatorVoiceAction({
     PopoverAnchor?: React.ComponentType<Record<string, unknown>>;
     PopoverContent?: React.ComponentType<Record<string, unknown>>;
   };
+  const latest = useRef({ toggle, press, releasePress, holdToTalk, sendWhenFinished, usable: false });
+  useLayoutEffect(() => {
+    if (!mode) return;
+    const entry: RegisteredAction = {
+      element: launcherRef.current,
+      mode,
+      surface,
+      taskId: scope.taskId,
+      sessionId: scope.sessionId,
+      usable: () => latest.current.usable,
+      toggle: () => latest.current.toggle(),
+      holdToTalk: () => latest.current.holdToTalk,
+      press: () => latest.current.press(),
+      release: (tap) => latest.current.releasePress(tap),
+      running: () => !!active.current,
+      cancel: stop,
+    };
+    return registerAction(entry);
+  }, [mode, surface, scope.taskId, scope.sessionId, stop]);
   const label = t(running ? "chatVoiceStop" : draft ? "modeCloud" : "chatVoiceStart");
   const otherSessionActive = globalSession !== null && globalSession !== active.current;
   const tooltip = !window.isSecureContext ? t("unavailableInsecure")
     : !supported ? t("coordinatorVoiceBrowser")
     : otherSessionActive ? t("chatVoiceAlreadyActive")
-    : running ? `${status}. ${label}.` : label;
+    : running ? `${status}. ${label}.` : holdToTalk && draft ? t("tooltipHold", { tooltip: label }) : label;
   const testId = draft ? "voice-plugin-cloud-live" : "voice-plugin-chat-voice";
   const icon = running
     ? <IconPlayerStopFilled className="kv-icon kv-icon--stop" />
     : draft ? <IconWriting className="kv-icon" /> : <IconWaveform className="kv-icon" />;
   const cannotStart = !running && (!supported || disabled || otherSessionActive);
-  const busy = running && state !== "listening" && state !== "speaking" && state !== "playback-blocked";
+  useLayoutEffect(() => {
+    latest.current = { toggle, press, releasePress, holdToTalk, sendWhenFinished, usable: running || !cannotStart };
+  });
+  const pointer = draft && holdToTalk ? buildHoldHandlers(press, () => releasePress(false), holdPointer) : undefined;
+  const busy = running && !(draft && micLive) && state !== "listening" && state !== "speaking" && state !== "playback-blocked";
   const muteLabel = t(muted ? "coordinatorVoiceUnmute" : "coordinatorVoiceMute");
   const MuteIcon = muted ? IconMicrophoneOff : IconMicrophone;
 
   const activeText = showActiveLabel && running
-    ? (draft && state === "listening" ? t("modeLiveDraft") : status)
+    ? (draft && (micLive || state === "listening") ? t("modeLiveDraft") : status)
     : undefined;
 
   const launcher = (
-    <div className="kv-action kv-coordinator-action" data-active={!!activeText} data-touch={touch}>
+    <div className="kv-action kv-coordinator-action" data-active={!!activeText} data-touch={touch} ref={launcherRef}>
       {typeof Action === "function" ? (
         <Action
           key="control"
@@ -213,13 +312,14 @@ export function CoordinatorVoiceAction({
           tooltip={tooltip}
           icon={icon}
           text={activeText}
-          tone={state === "listening" ? "danger" : "neutral"}
+          tone={(draft ? micLive || state === "listening" : state === "listening") ? "danger" : "neutral"}
           pressed={running}
           busy={busy}
           disabled={cannotStart}
           data-testid={testId}
           data-state={state}
-          onClick={toggle}
+          onClick={pointer ? undefined : toggle}
+          {...pointer}
         />
       ) : (
         <Button
@@ -235,7 +335,8 @@ export function CoordinatorVoiceAction({
           disabled={cannotStart}
           data-testid={testId}
           data-state={state}
-          onClick={toggle}
+          onClick={pointer ? undefined : toggle}
+          {...pointer}
         >
           {activeText && <span key="text" className="kv-active-label">{activeText}</span>}
           {activeText ? <span key="icon" className="kv-active-icon">{icon}</span> : icon}
@@ -255,9 +356,9 @@ export function CoordinatorVoiceAction({
       maybeHost()?.toast.error(t("coordinatorVoicePlayRequired"));
     });
   };
-  // Keep the composer clear during live drafting and automatic reconnection.
-  // Permission actions and errors still need a panel.
-  const panel = (error || (running && !reconnecting && !(draft && established))) && (
+  // Starting takes a moment, not a decision, so it stays inside the button.
+  // Open the panel for a conversation, a permission request or an error.
+  const panel = (error || state === "awaiting-microphone" || askingPermission || (!draft && established)) && (
     <section className="kv-voice-panel" role="region" aria-label={t("chatVoicePanel")} data-testid="voice-plugin-panel" data-established={established}>
       <header key="status" className="kv-voice-panel-status">
         <span key="icon" aria-hidden="true" className="kv-voice-panel-icon" data-state={state} data-muted={muted}>

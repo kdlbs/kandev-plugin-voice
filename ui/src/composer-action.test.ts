@@ -10,11 +10,6 @@ import type { VoiceSettings } from "./settings";
 const actionHarness = vi.hoisted(() => ({
   settings: {
     enabled: true,
-    engine: "webSpeech" as const,
-    language: "en-US",
-    mode: "toggle" as "hold" | "toggle",
-    autoSend: false,
-    whisperWebModel: "base" as const,
   } as VoiceSettings,
   coarse: false,
   supported: true,
@@ -33,6 +28,7 @@ const actionHarness = vi.hoisted(() => ({
 
 vi.mock("./use-dictation", async () => {
   const ReactRuntime = await import("react");
+  const handover = { park: () => undefined, adopt: () => {}, leave: () => false };
   return {
     useVoiceSettings: () => actionHarness.settings,
     useIsCoarsePointer: () => actionHarness.coarse,
@@ -66,12 +62,14 @@ vi.mock("./use-dictation", async () => {
           actionHarness.cancel();
           setSnapshot((current) => ({ ...current, state: "idle" }));
         },
+        ...handover,
       };
     },
   };
 });
 
 import { VoiceComposerAction } from "./composer-action";
+import { resetProvider } from "./provider";
 import { DEFAULT_SETTINGS } from "./settings";
 import { installFakeHost, type FakeHost } from "./test-host";
 
@@ -206,6 +204,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetActions();
+  resetProvider();
   clearHost();
   vi.unstubAllGlobals();
 });
@@ -276,7 +275,7 @@ describe("Voice composer Action compatibility", () => {
   });
 
   it("uses the phone toggle fallback for a saved hold preference", () => {
-    actionHarness.settings = { ...actionHarness.settings, mode: "hold" };
+    actionHarness.settings = { ...actionHarness.settings, deviceMode: "hold" };
     renderAction(makeSlotProps({ presentation: "mobile" }));
 
     const button = screen.getByRole("button", { name: "Start dictation" });
@@ -287,7 +286,7 @@ describe("Voice composer Action compatibility", () => {
   });
 
   it("stops and releases capture on pointer cancellation and lost capture only once", () => {
-    actionHarness.settings = { ...actionHarness.settings, mode: "hold" };
+    actionHarness.settings = { ...actionHarness.settings, deviceMode: "hold" };
     renderAction(makeSlotProps());
     const button = screen.getByRole("button", { name: "Start dictation" }) as HTMLButtonElement & {
       setPointerCapture: ReturnType<typeof vi.fn>;
@@ -315,7 +314,7 @@ describe("Voice composer Action compatibility", () => {
   });
 
   it("stops on pointerup and does not stop again when capture is then lost", () => {
-    actionHarness.settings = { ...actionHarness.settings, mode: "hold" };
+    actionHarness.settings = { ...actionHarness.settings, deviceMode: "hold" };
     renderAction(makeSlotProps());
     const button = screen.getByRole("button", { name: "Start dictation" }) as HTMLButtonElement & {
       setPointerCapture: ReturnType<typeof vi.fn>;
@@ -341,7 +340,7 @@ describe("Voice composer Action compatibility", () => {
   });
 
   it("preserves pointer cancellation on the legacy host fallback", () => {
-    actionHarness.settings = { ...actionHarness.settings, mode: "hold" };
+    actionHarness.settings = { ...actionHarness.settings, deviceMode: "hold" };
     renderAction(makeSlotProps(), false);
     const button = screen.getByRole("button", { name: "Start dictation" }) as HTMLButtonElement & {
       setPointerCapture: ReturnType<typeof vi.fn>;
@@ -426,7 +425,7 @@ describe("Voice composer Action compatibility", () => {
   });
 
   it("releases a held pointer when the composer becomes disabled", () => {
-    actionHarness.settings = { ...actionHarness.settings, mode: "hold" };
+    actionHarness.settings = { ...actionHarness.settings, deviceMode: "hold" };
     const props = makeSlotProps();
     const view = renderAction(props);
     const button = screen.getByRole("button", { name: "Start dictation" }) as HTMLButtonElement & {
@@ -456,7 +455,7 @@ describe("Voice composer Action compatibility", () => {
   });
 
   it("drops a late result from the previous session and fences deferred auto-send", () => {
-    actionHarness.settings = { ...actionHarness.settings, autoSend: true };
+    actionHarness.settings = { ...actionHarness.settings, deviceAutoSend: true };
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
       frames.push(callback);

@@ -90,11 +90,10 @@ export function IconWriting({ className }: IconProps) {
   );
 }
 
-export function IconInfo({ className }: IconProps) {
+export function IconChevron({ className }: IconProps) {
   return (
     <Svg className={className}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 11v5m0-8h.01" />
+      <path d="m6 9 6 6 6-6" />
     </Svg>
   );
 }

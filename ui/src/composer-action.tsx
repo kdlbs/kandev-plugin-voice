@@ -18,14 +18,19 @@ import {
 } from "react";
 import { IconLoader, IconMicrophone, IconPlayerStopFilled, IconWaveform, IconWriting } from "./icons";
 import { host, type PluginComposerSlotProps } from "./host";
-import { registerAction, followAction, stopFollowing, type RegisteredAction } from "./active-action";
+import { registerAction, followAction, parkOwner, stopFollowing, type RegisteredAction } from "./active-action";
 import { VoiceCosts } from "./costs";
-import { isSendCommand } from "./live-draft";
+import { parseCommand } from "./commands";
+import { editDraft, forgetEdits, insertSpoken } from "./draft-editor";
+import { deliverLate, registerComposer } from "./held-text";
+import { DictationController } from "./dictation";
 import { ChatVoiceAction } from "./chat-voice-action";
 import { DRAFT_MODEL, type VoiceMode, type VoiceSettings } from "./settings";
 import { useProvider } from "./provider";
 import { activeVoiceSession, subscribeVoiceSession } from "./voice-session";
-import type { PluginActionElement, PluginActionProps } from "@kdlbs/plugin-sdk";
+import { buildHoldHandlers, safePointerRelease } from "./hold-pointer";
+import { microphoneSound } from "./sounds";
+import type { PluginActionProps } from "@kdlbs/plugin-sdk";
 import { useDictation, useIsCoarsePointer, useVoiceSettings } from "./use-dictation";
 import { whisperModelConfig } from "./models";
 import { t, type StringKey } from "./strings";
@@ -101,61 +106,6 @@ function ActionIcon({
       {recording && <span key="recording-pulse" aria-hidden className="kv-pulse-ring" />}
     </span>
   );
-}
-
-/**
- * Hold-to-talk claims the pointer on pointerdown. Without capture, any drift
- * across the button's bounds — a small finger shift, a soft-keyboard reflow,
- * an OS gesture handoff — fires pointerleave and cuts the sentence short.
- */
-function safePointerCapture(target: PluginActionElement, pointerId: number): void {
-  try {
-    target.setPointerCapture(pointerId);
-  } catch {
-    // Older WebKit throws InvalidPointerId after releasing implicit capture.
-    // Worst case we fall back to the pre-capture behaviour.
-  }
-}
-
-function safePointerRelease(target: PluginActionElement, pointerId: number): void {
-  try {
-    if (typeof target.hasPointerCapture === "function" && !target.hasPointerCapture(pointerId)) {
-      return;
-    }
-    target.releasePointerCapture(pointerId);
-  } catch {
-    // Safari can throw when capture was already released.
-  }
-}
-
-function buildHoldHandlers(start: () => void, stop: () => void, activePointerId: { current: number | null }) {
-  type ActionPointerEvent = Parameters<NonNullable<PluginActionProps["onPointerDown"]>>[0];
-  const finish = (e: ActionPointerEvent, release: boolean) => {
-    if (activePointerId.current !== e.pointerId) return;
-    activePointerId.current = null;
-    if (release) safePointerRelease(e.currentTarget, e.pointerId);
-    stop();
-  };
-
-  return {
-    onPointerDown: (e: ActionPointerEvent) => {
-      if (activePointerId.current !== null) return;
-      e.preventDefault();
-      safePointerCapture(e.currentTarget, e.pointerId);
-      activePointerId.current = e.pointerId;
-      start();
-    },
-    onPointerUp: (e: ActionPointerEvent) => {
-      e.preventDefault();
-      finish(e, true);
-    },
-    onPointerCancel: (e: ActionPointerEvent) => {
-      finish(e, true);
-    },
-    onLostPointerCapture: (e: ActionPointerEvent) => {
-      finish(e, false);
-    },
-  };
 }
 
 /**
@@ -317,20 +267,22 @@ function VoiceToolbar({
   const selected = available.includes(picked) ? picked : available[0];
   const combined = settings.toolbar === "combined";
   const isHidden = (mode: VoiceMode) => (active ? mode !== active : combined && mode !== selected);
+  const { composer: capability, taskId, activeSessionId } = composer;
+  useLayoutEffect(() => {
+    if (taskId) return registerComposer({ taskId, sessionId: activeSessionId }, capability);
+  }, [capability, taskId, activeSessionId]);
   const scope = `${composer.surface}:${composer.taskId}:${composer.activeSessionId}`;
   const recordingCloud = settings.cloudEnabled && !liveCloud;
-  const shortcutMode =
-    !settings.deviceEnabled || (combined && selected === "cloud" && recordingCloud) ? "cloud" : "device";
   return (
     <div className="kv-action kv-toolbar" data-testid="voice-plugin-toolbar">
       {settings.deviceEnabled && (
         <div key="device" hidden={settings.showDictationButton && isHidden("device")}>
           <EnabledVoiceComposerAction
+            key={scope}
             {...composer}
             recordingMode="device"
             showButton={settings.showDictationButton}
             followTasks={settings.deviceFollowsTasks}
-            shortcut={shortcutMode === "device"}
             onRunningChange={deviceRunning}
             disabled={composer.disabled || !!liveSession || (!!active && active !== "device")}
           />
@@ -339,11 +291,11 @@ function VoiceToolbar({
       {recordingCloud && (
         <div key="cloud-recorded" hidden={isHidden("cloud")}>
           <EnabledVoiceComposerAction
+            key={scope}
             {...composer}
             recordingMode="cloud"
             showButton
             followTasks={settings.cloudFollowsTasks}
-            shortcut={shortcutMode === "cloud"}
             onRunningChange={cloudRunning}
             disabled={composer.disabled || !!liveSession || (!!active && active !== "cloud")}
           />
@@ -472,7 +424,6 @@ function VoiceModePicker({
 type DictationActionProps = PluginComposerSlotProps & {
   recordingMode: "device" | "cloud";
   showButton: boolean;
-  shortcut: boolean;
   followTasks: boolean;
   onRunningChange: (running: boolean) => void;
 };
@@ -486,8 +437,11 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
   const activePointerId = useRef<number | null>(null);
   const runScope = `${props.surface}:${props.taskId ?? ""}:${props.activeSessionId ?? ""}`;
   const action = useRef<RegisteredAction | null>(null);
-  const effectiveMode = resolveEffectiveMode(settings.mode, coarse || props.presentation === "mobile");
-  const continuous = effectiveMode === "toggle" && !settings.autoSend;
+  const cloud = props.recordingMode === "cloud";
+  const savedMode = cloud ? settings.cloudMode : settings.deviceMode;
+  const autoSend = cloud ? settings.cloudAutoSend : settings.deviceAutoSend;
+  const effectiveMode = resolveEffectiveMode(savedMode, coarse || props.presentation === "mobile");
+  const continuous = effectiveMode === "toggle" && !autoSend;
   const follows = continuous && props.followTasks;
   const currentRunScope = useRef(runScope);
   const activeRunScope = useRef<string | null>(null);
@@ -504,30 +458,44 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
   // pressed, long after this render's props were captured, and kandev may
   // hand out a fresh object if the composer remounts in between.
   const composerRef = useRef(props.composer);
-  const autoSendRef = useRef(settings.autoSend);
+  const autoSendRef = useRef(autoSend);
   useLayoutEffect(() => {
     composerRef.current = props.composer;
-    autoSendRef.current = settings.autoSend;
+    autoSendRef.current = autoSend;
     if (currentRunScope.current !== runScope) {
       currentRunScope.current = runScope;
       activeRunScope.current = null;
       releaseActivePointer();
     }
-  }, [props.composer, settings.autoSend, runScope, releaseActivePointer]);
+  }, [props.composer, autoSend, runScope, releaseActivePointer]);
 
+  // Handlers registered once, or running after a render, read the latest here.
+  const live = useRef({
+    toggle: () => {}, startInCurrentScope: () => {}, cancelCurrentRun: () => {}, finish: () => {}, holdToTalk: false,
+    running: false, park: (): DictationController | undefined => undefined,
+  });
   const onTranscript = useCallback((text: string) => {
     const transcriptScope = activeRunScope.current;
     if (!transcriptScope || transcriptScope !== currentRunScope.current) return;
 
     const composer = composerRef.current;
-    const command = isSendCommand(text);
-    if (command && !autoSendRef.current) {
+    const command = parseCommand(text, composer);
+    if (command === "stop") {
+      live.current.finish();
+      return;
+    }
+    if (command && command !== "send") {
+      if (!editDraft(composer, command)) host().toast.error(t("errComposerGone"));
+      return;
+    }
+    if (command === "send") {
+      forgetEdits(composer);
       void composer.submit().then((result) => {
         if (result.status !== "submitted") host().toast.error(t("draftBlocked"));
       });
       return;
     }
-    const inserted = composer.insertText(text);
+    const inserted = insertSpoken(composer, text);
     if (inserted.status === "unavailable") {
       host().toast.error(t("errComposerGone"));
       return;
@@ -548,6 +516,28 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
     else host().toast.error(error.message);
   }, []);
 
+  const { composer: ownComposer, taskId, activeSessionId } = props;
+  const onLate = useCallback((text: string) => {
+    const command = parseCommand(text, ownComposer);
+    if (command === "stop") return;
+    if (command === "send") {
+      void ownComposer.submit().then((result) => {
+        if (result.status !== "submitted") host().toast.error(t("draftBlocked"));
+      });
+    } else if (command) editDraft(ownComposer, command);
+    else if (insertSpoken(ownComposer, text).status === "unavailable") {
+      deliverLate({ taskId, sessionId: activeSessionId }, text);
+    }
+  }, [ownComposer, taskId, activeSessionId]);
+  // Runs before the recording below is cleaned up on unmount.
+  useLayoutEffect(() => {
+    currentRunScope.current = runScope;
+    return () => {
+      if (action.current) parkOwner(action.current);
+      currentRunScope.current = "";
+    };
+  }, [runScope]);
+
   const costs = useMemo(
     () =>
       new VoiceCosts(
@@ -561,7 +551,8 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
   );
   const register = props.registerTaskCreatedHandler;
   useLayoutEffect(() => register?.((task) => costs.created(task.id)), [register, costs]);
-  const { supported, snapshot, start, stop, cancel } = useDictation({
+  const { supported, snapshot, start, stop, cancel, park, adopt, leave } = useDictation({
+    onLate,
     costs,
     recordingMode: props.recordingMode,
     continuous,
@@ -570,6 +561,12 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
     runScope,
   });
   const { state, modelLoad } = snapshot;
+  const recording = state === "recording";
+  useEffect(() => {
+    if (!recording) return;
+    microphoneSound(true);
+    return () => microphoneSound(false);
+  }, [recording]);
   const { onRunningChange } = props;
   const running = state !== "idle";
   useLayoutEffect(() => {
@@ -604,13 +601,14 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
       if (
         tasks?.activeTaskId &&
         (tasks.activeTaskId !== props.taskId ||
-          (tasks.activeSessionId && tasks.activeSessionId !== props.activeSessionId))
+          (tasks.activeSessionId && tasks.activeSessionId !== props.activeSessionId)) &&
+        !leave()
       )
         cancelCurrentRun();
     };
     changed();
     return store.subscribe(changed);
-  }, [follows, running, props.surface, props.taskId, props.activeSessionId, cancelCurrentRun]);
+  }, [follows, running, props.surface, props.taskId, props.activeSessionId, cancelCurrentRun, leave]);
 
   const toggle = useCallback(() => {
     if (state === "idle") {
@@ -623,9 +621,13 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
   }, [state, follows, startInCurrentScope, stop]);
 
   const usable = supported && !props.disabled;
-  const live = useRef({ toggle, startInCurrentScope, cancelCurrentRun });
+  const finish = useCallback(() => {
+    stopFollowing();
+    stop();
+  }, [stop]);
+  const holdToTalk = effectiveMode === "hold";
   useLayoutEffect(() => {
-    live.current = { toggle, startInCurrentScope, cancelCurrentRun };
+    live.current = { toggle, startInCurrentScope, cancelCurrentRun, finish, holdToTalk, running, park };
   });
   useLayoutEffect(() => {
     const entry: RegisteredAction = {
@@ -636,9 +638,17 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
       usable: () => usable,
       toggle: () => live.current.toggle(),
       cancel: () => live.current.cancelCurrentRun(),
-      shortcut: props.shortcut,
+      holdToTalk: () => live.current.holdToTalk,
+      press: () => live.current.startInCurrentScope(),
+      release: (tap) => (tap ? live.current.cancelCurrentRun() : live.current.finish()),
       mode: props.recordingMode,
-      resume: follows ? () => live.current.startInCurrentScope() : undefined,
+      running: () => live.current.running,
+      park: follows ? () => live.current.park() : undefined,
+      resume: follows ? (parked) => {
+        if (!(parked instanceof DictationController)) return live.current.startInCurrentScope();
+        activeRunScope.current = currentRunScope.current;
+        adopt(parked);
+      } : undefined,
     };
     action.current = entry;
     const unregister = registerAction(entry);
@@ -646,7 +656,7 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
       activeRunScope.current = null;
       unregister();
     };
-  }, [runScope, usable, follows, props.surface, props.recordingMode, props.shortcut]);
+  }, [runScope, usable, follows, adopt, props.surface, props.recordingMode]);
 
   const modelLabel = whisperModelConfig(settings.whisperWebModel).label;
   const tooltip = useMemo(() => {
@@ -670,7 +680,7 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
         ref={containerRef}
         className="kv-action"
         data-surface={props.surface}
-        data-mode={settings.mode}
+        data-mode={savedMode}
         data-effective-mode={effectiveMode}
       >
         <UnsupportedAction
@@ -682,10 +692,8 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
     );
   }
 
-  const holdMode = effectiveMode === "hold";
-  const isRecording = state === "recording";
   const isBusy = state === "requesting" || state === "processing" || modelLoad.state === "loading";
-  const pointerHandlers = holdMode ? buildHoldHandlers(startInCurrentScope, stop, activePointerId) : {};
+  const pointerHandlers = holdToTalk ? buildHoldHandlers(startInCurrentScope, stop, activePointerId) : {};
   const activeText = running
     ? `${t(props.recordingMode === "cloud" ? "modeCloud" : "modeOnDevice")} · ${t(state === "recording" ? "modeRecording" : LABEL_KEY_BY_STATE[state])}`
     : undefined;
@@ -696,7 +704,7 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
       ref={containerRef}
       className="kv-action"
       data-surface={props.surface}
-      data-mode={settings.mode}
+      data-mode={savedMode}
       data-effective-mode={effectiveMode}
       data-active={running}
       data-touch={touch}
@@ -713,20 +721,20 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
             state === "idle" && props.recordingMode === "cloud" ? (
               <IconWriting className="kv-icon" />
             ) : (
-              <ActionIcon state={state} modelLoad={modelLoad} recording={isRecording} />
+              <ActionIcon state={state} modelLoad={modelLoad} recording={recording} />
             )
           }
           text={activeText}
-          tone={isRecording ? "danger" : "neutral"}
-          pressed={isRecording}
-          disabled={props.disabled || (isBusy && !isRecording)}
+          tone={recording ? "danger" : "neutral"}
+          pressed={recording}
+          disabled={props.disabled || (isBusy && !recording)}
           busy={isBusy}
           tooltip={tooltip}
           data-testid={
             props.recordingMode === "cloud" ? "voice-plugin-cloud-recorded" : "voice-plugin-button"
           }
           data-state={state}
-          onClick={holdMode ? undefined : toggle}
+          onClick={holdToTalk ? undefined : toggle}
           {...pointerHandlers}
         />
       ) : (
@@ -740,15 +748,15 @@ function EnabledVoiceComposerAction(props: DictationActionProps) {
               aria-label={t(
                 state === "idle" && props.recordingMode === "cloud" ? "modeCloud" : LABEL_KEY_BY_STATE[state],
               )}
-              aria-pressed={isRecording}
+              aria-pressed={recording}
               data-testid={
                 props.recordingMode === "cloud" ? "voice-plugin-cloud-recorded" : "voice-plugin-button"
               }
               data-state={state}
-              disabled={props.disabled || (isBusy && !isRecording)}
-              onClick={holdMode ? undefined : toggle}
+              disabled={props.disabled || (isBusy && !recording)}
+              onClick={holdToTalk ? undefined : toggle}
               {...pointerHandlers}
-              className={classes("kv-btn", touch && "kv-btn--touch", isRecording && "kv-btn--recording")}
+              className={classes("kv-btn", touch && "kv-btn--touch", recording && "kv-btn--recording")}
             >
               {activeText && (
                 <span key="text" className="kv-active-label">

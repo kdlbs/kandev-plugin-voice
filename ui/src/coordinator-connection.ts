@@ -1,8 +1,12 @@
 import { VoiceCosts, type UsageEvent } from "./costs";
 import { LiveDraft } from "./live-draft";
+import { SpeechGate } from "./speech-gate";
 import { CoordinatorVoiceTurn } from "./coordinator-turn";
 import { mapMicError } from "./errors";
-import { host, type NativeVoiceActions, type PluginComposerCapability } from "./host";
+import { deliverLate } from "./held-text";
+import type { NativeVoiceActions, PluginComposerCapability } from "./host";
+import { LinkError, RealtimeLink, type LinkEvent, type LinkStage } from "./realtime-link";
+import { expectWarmLink, keepLinkReady, takeWarmLink, transcriptionHints } from "./warm-link";
 import { t, type StringKey } from "./strings";
 import { DRAFT_MODEL, getSettings, IDLE_TIMEOUT_MS, type RealtimeModel, type RealtimeVoice } from "./settings";
 
@@ -20,36 +24,27 @@ export type CoordinatorVoiceState =
   | "preparing-reply"
   | "speaking"
   | "playback-blocked"
+  | "finishing"
+  | "switching"
   | "idle";
 
-type Callbacks = NativeVoiceActions & {
+// Keep listening briefly after release: people let go on their last syllable,
+// and audio takes a moment to reach the provider before it can be committed.
+const RELEASE_TAIL_MS = 200;
+const UPLINK_SETTLE_MS = 150;
+// A connection that keeps dropping is an error, not something to hide.
+const RECOVERY_INTERVAL_MS = 30_000;
+
+export type VoiceCallbacks = NativeVoiceActions & {
   draft?: PluginComposerCapability;
+  /** The microphone started or stopped collecting speech for this run. */
+  onMicrophone?(live: boolean): void;
+  /** Dictation ended on request with everything inserted. */
+  onFinished?(result: { unsent: boolean; byCommand: boolean }): void;
   onState(state: CoordinatorVoiceState): void;
   onCaption(text: string): void;
   onError(message: string): void;
 };
-
-function waitForIce(peer: RTCPeerConnection, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      peer.removeEventListener("icegatheringstatechange", check);
-      signal.removeEventListener("abort", abort);
-    };
-    const check = () => {
-      if (peer.iceGatheringState !== "complete") return;
-      cleanup();
-      resolve();
-    };
-    const abort = () => {
-      cleanup();
-      reject(signal.reason);
-    };
-    peer.addEventListener("icegatheringstatechange", check);
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    else check();
-  });
-}
 
 function untilAborted<T>(operation: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
@@ -72,72 +67,86 @@ function untilAborted<T>(operation: Promise<T>, signal: AbortSignal): Promise<T 
   });
 }
 
-async function signalingError(response: Response): Promise<string> {
-  const body = await response.json().catch(() => null) as { code?: unknown } | null;
-  switch (body?.code) {
-    case "openai_key_missing": return t("coordinatorVoiceUnavailable");
-    case "openai_key_rejected": return t("coordinatorVoiceKeyRejected");
-    case "openai_rate_limited": return t("coordinatorVoiceRateLimited");
-    case "openai_quota_exceeded": return t("coordinatorVoiceQuotaExceeded");
-    case "openai_model_invalid": return t("coordinatorVoiceModelInvalid");
-    case "openai_model_unavailable": return t("coordinatorVoiceModelUnavailable");
-    case "openai_offer_rejected": return t("coordinatorVoiceOfferRejected");
-    case "openai_unavailable": return t("coordinatorVoiceProviderUnavailable");
-  }
-  if (response.status === 401 || response.status === 403) return t("coordinatorVoiceRelayAccess");
-  if (response.status === 404 || response.status === 503) return t("coordinatorVoiceRelayUnavailable");
-  return t("coordinatorVoiceSignalingFailed", { status: response.status });
-}
+const STAGE_LIMIT: Record<LinkStage, [number, StringKey]> = {
+  preparing: [15_000, "coordinatorVoiceOfferTimedOut"],
+  signaling: [25_000, "coordinatorVoiceSignalingTimedOut"],
+  connecting: [20_000, "coordinatorVoiceTransportTimedOut"],
+  initializing: [15_000, "coordinatorVoiceSessionTimedOut"],
+};
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Between two tasks nobody is listening to the connection. */
+const DETACHED: VoiceCallbacks = {
+  ask: async () => ({ status: "unavailable" }),
+  onState() {},
+  onCaption() {},
+  onError() {},
+};
 
 const UPLINK_STATES = new Set<CoordinatorVoiceState>([
   "listening", "waiting", "preparing-reply", "speaking", "playback-blocked",
 ]);
 
-/** Owns one interactive WebRTC session and all its audio and requests. */
+/** Owns one run: the microphone, the current task's turn, and a link to OpenAI. */
 export class CoordinatorVoiceConnection {
-  private readonly idleTimeoutMs = IDLE_TIMEOUT_MS[getSettings().idleTimeout];
+  private readonly idleTimeoutMs: number | undefined;
+  private readonly isDraft: boolean;
   private readonly controller = new AbortController();
   private readonly signal = this.controller.signal;
-  private peer: RTCPeerConnection | null = null;
   private started = false;
+  private link: RealtimeLink | undefined;
+  private linkKey = "";
   private microphone: MediaStream | null = null;
   private output: MediaStream | null = null;
-  private eventChannel: RTCDataChannel | null = null;
+  private audioEvents = new AbortController();
+  /** What belongs to one task. Moving to another task ends it, not the link. */
+  private segment = new AbortController();
   private turn: CoordinatorVoiceTurn | LiveDraft | undefined;
+  /** Phrases from earlier tasks that are still being transcribed. */
+  private readonly draining = new Set<LiveDraft>();
+  private leaving: LiveDraft | undefined;
+  private moving: Promise<boolean> = Promise.resolve(true);
+  private generation = 0;
+  private recoveredAt = Number.NEGATIVE_INFINITY;
+  private onEnded: (() => void) | undefined;
+  private canInterrupt = false;
   private requestMicrophone: (() => void) | undefined;
   private state: CoordinatorVoiceState = "idle";
   private userMuted = false;
+  /** Push-to-talk between two presses. Unlike mute, it keeps what was said. */
+  private paused = false;
+  private gate: SpeechGate | undefined;
+  private microphoneLive = false;
+  private finishing: { byCommand: boolean } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private speaking = false;
   private playbackEpoch = 0;
-
-  private readonly costs: VoiceCosts;
+  private costs: VoiceCosts;
 
   constructor(
-    private readonly audio: HTMLAudioElement,
-    private readonly callbacks: Callbacks,
-    private readonly scope: { taskId: string; sessionId: string },
+    private audio: HTMLAudioElement,
+    private callbacks: VoiceCallbacks,
+    private scope: { taskId: string; sessionId: string },
     private readonly voice: RealtimeVoice,
     private readonly model: RealtimeModel = "default",
     private readonly spokenReplies = true,
-  ) { this.costs = new VoiceCosts(scope, false, model); }
+  ) {
+    this.isDraft = !!callbacks.draft;
+    this.costs = new VoiceCosts(scope, false, model);
+    const settings = getSettings();
+    this.idleTimeoutMs = IDLE_TIMEOUT_MS[this.isDraft ? settings.cloudIdleTimeout : settings.agentIdleTimeout];
+    this.watchAudio();
+  }
 
   async start(): Promise<void> {
     if (this.signal.aborted || this.started) return;
     this.started = true;
-    let canInterrupt = !this.callbacks.checkAvailable;
-    let errorMessage: StringKey = "coordinatorVoiceOfferFailed";
-    try {
-      if (this.callbacks.checkAvailable) {
-        errorMessage = "chatVoiceAccessDenied";
-        this.setState("checking-access", 15_000, "chatVoiceAccessTimedOut");
-        const available = await untilAborted(this.callbacks.checkAvailable(this.signal), this.signal);
-        if (this.signal.aborted) return;
-        if (!available) {
-          this.fail(t("chatVoiceAccessDenied"));
-          return;
-        }
-        canInterrupt = typeof available === "object" && available.interrupt === true;
+    this.canInterrupt = !this.callbacks.checkAvailable;
+    if (this.callbacks.checkAvailable) {
+      try {
+        // Dictation never reads the agent's replies. Signaling checks access itself.
+        if (!this.isDraft && !(await this.checkAccess())) return;
         const permission = navigator.userActivation?.isActive ? undefined : await this.microphonePermission();
         if (this.signal.aborted) return;
         if (permission === "denied") {
@@ -146,188 +155,304 @@ export class CoordinatorVoiceConnection {
         }
         const needsGesture = !navigator.userActivation?.isActive && permission !== "granted";
         if (!(await (needsGesture ? this.waitForMicrophoneGesture() : this.openMicrophone())) || this.signal.aborted) return;
-        errorMessage = "coordinatorVoiceOfferFailed";
-      }
-      const peer = new RTCPeerConnection();
-      this.peer = peer;
-      const { sender } = peer.addTransceiver("audio", { direction: "sendrecv" });
-      const channel = peer.createDataChannel("oai-events");
-      this.eventChannel = channel;
-      let microphoneAttached = false;
-      this.audio.addEventListener("playing", () => {
-        if (!this.speaking || !this.audio.controls) return;
-        this.audio.controls = false;
-        this.setState("speaking", 120_000);
-      }, { signal: this.signal });
-      const send = (event: object) => {
-        if (channel.readyState !== "open") throw new Error(t("coordinatorVoiceFailed"));
-        channel.send(JSON.stringify(event));
-      };
-      const listen = async () => {
-        const track = this.microphone?.getAudioTracks()[0];
-        if (!track) throw new Error(t("errNoMicrophone"));
-        if (!microphoneAttached) {
-          try {
-            await sender.replaceTrack(track);
-            microphoneAttached = true;
-          } catch {
-            throw new Error(t("coordinatorVoiceMicrophoneAttachFailed"));
-          }
-        }
-        if (this.signal.aborted) return;
-        this.speaking = false;
-        this.audio.controls = false;
-        this.setState("listening", this.idleTimeoutMs, null);
-      };
-      const draft = this.callbacks.draft;
-      const turn = draft ? new LiveDraft(draft, this.signal, send, message => this.fail(message))
-        : new CoordinatorVoiceTurn({
-          onCaption: this.callbacks.onCaption,
-          ask: this.callbacks.ask,
-          getActivity: this.callbacks.getActivity,
-          interrupt: canInterrupt ? this.callbacks.interrupt : undefined,
-          send,
-          listen,
-          stopListening: () => {
-            this.setState("processing", 120_000);
-          },
-          beginNativeWait: () => {
-            this.setState("waiting");
-          },
-          beginReply: () => {
-            this.setState("preparing-reply", 120_000);
-          },
-          play: () => {
-            this.speaking = true;
-            this.playbackEpoch++;
-            this.audio.muted = false;
-            this.playAudio();
-            this.setState("speaking", 120_000);
-          },
-          interruptPlayback: () => {
-            this.speaking = false;
-            this.audio.muted = true;
-            this.audio.controls = false;
-            this.setState("listening", this.idleTimeoutMs, null);
-          },
-        }, this.signal, this.voice, this.spokenReplies);
-      this.turn = turn;
-      const receive = async (event: { type?: unknown }) => {
-        try {
-          if (turn instanceof LiveDraft) {
-            if (event.type === "session.created") {
-              await listen();
-              if (!this.signal.aborted && this.microphone) turn.monitor(this.microphone);
-            } else if (!this.userMuted || event.type === "error") {
-              if (event.type === "conversation.item.input_audio_transcription.delta") {
-                this.setDeadline(this.idleTimeoutMs, null);
-              }
-              turn.receive(event);
-            }
-          } else {
-            await turn.receive(event);
-          }
-        } catch (error) {
-          this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed"));
-        }
-      };
-      let sessionCreated: object | null = null;
-      const initialize = () => {
-        if (
-          this.signal.aborted ||
-          !sessionCreated ||
-          peer.connectionState !== "connected" ||
-          channel.readyState !== "open"
-        ) return;
-        const event = sessionCreated;
-        sessionCreated = null;
-        receive(event);
-      };
-      channel.addEventListener("open", initialize);
-      channel.addEventListener("close", () => this.fail(t("coordinatorVoiceConnectionLost")));
-      channel.addEventListener("error", () => this.fail(t("coordinatorVoiceConnectionLost")));
-      channel.addEventListener("message", ({ data }) => {
-        if (this.signal.aborted || typeof data !== "string") return;
-        let event: { type?: unknown; item_id?: unknown } | null;
-        try {
-          event = JSON.parse(data);
-        } catch {
-          return;
-        }
-        if (!event || typeof event !== "object") return;
-        if (!draft) this.costs.receive(event as UsageEvent);
-        if (this.userMuted && (
-          event.type === "input_audio_buffer.speech_started" || event.type === "input_audio_buffer.committed"
-        )) {
-          turn.discardSpeechInput(event.item_id);
-          return;
-        }
-        // A phrase can start just before the silence deadline. The committed
-        // turn installs the processing deadline and resumes listening afterwards.
-        if (event.type === "input_audio_buffer.speech_started" && this.state === "listening") {
-          clearTimeout(this.timer);
-        }
-        if (event.type === "session.created" || event.type === "transcription_session.created") {
-          event.type = "session.created";
-          sessionCreated = event;
-          initialize();
-        } else {
-          receive(event);
-        }
-      });
-      peer.addEventListener("connectionstatechange", () => {
-        if (this.signal.aborted) return;
-        if (peer.connectionState === "connected") {
-          this.setState("initializing", 15_000, "coordinatorVoiceSessionTimedOut");
-          initialize();
-        } else if (["failed", "disconnected", "closed"].includes(peer.connectionState)) {
-          this.fail(t(this.speaking || peer.connectionState === "closed"
-            ? "coordinatorVoiceConnectionLost"
-            : "coordinatorVoiceTransportFailed"));
-        }
-      });
-      peer.addEventListener("track", ({ track }) => {
-        if (draft || !this.spokenReplies || this.signal.aborted || track.kind !== "audio") return;
-        this.output ??= new MediaStream();
-        this.output.addTrack(track);
-        this.audio.srcObject = this.output;
-        this.playAudio();
-      });
-
-      if (!this.microphone && !(await this.openMicrophone())) return;
-      if (this.signal.aborted) return;
-      this.setState("preparing", 15_000, "coordinatorVoiceOfferTimedOut");
-      const offer = await peer.createOffer();
-      if (this.signal.aborted) return;
-      await peer.setLocalDescription(offer);
-      await waitForIce(peer, this.signal);
-      if (this.signal.aborted) return;
-      const sdpOffer = peer.localDescription?.sdp;
-      if (!sdpOffer) throw new Error();
-
-      errorMessage = "coordinatorVoiceRelayUnreachable";
-      this.setState("signaling", 25_000, "coordinatorVoiceSignalingTimedOut");
-      const answer = await host().api.fetch("actions/voice.signal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...this.scope, body: { sdp: sdpOffer, model: draft ? DRAFT_MODEL : this.model === "default" ? undefined : this.model } }),
-        signal: this.signal,
-      });
-      if (this.signal.aborted) return;
-      if (!answer.ok) {
-        this.fail(await signalingError(answer));
+      } catch {
+        this.fail(t("chatVoiceAccessDenied"));
         return;
       }
+    } else if (!(await this.openMicrophone())) return;
+    await this.connect();
+  }
 
-      errorMessage = "coordinatorVoiceAnswerFailed";
-      const sdp = (await answer.text()).trim().replace(/\r?\n/g, "\r\n") + "\r\n";
-      if (this.signal.aborted) return;
-      if (!sdp.startsWith("v=0\r\n")) throw new Error();
-      this.setState("connecting", 20_000, "coordinatorVoiceTransportTimedOut");
-      await peer.setRemoteDescription({ type: "answer", sdp });
-    } catch {
-      this.fail(t(errorMessage));
+  private async checkAccess(): Promise<boolean> {
+    const { callbacks } = this;
+    if (!callbacks.checkAvailable) return true;
+    this.setState(this.state === "switching" ? "switching" : "checking-access", 15_000, "chatVoiceAccessTimedOut");
+    const available = await untilAborted(callbacks.checkAvailable(this.signal), this.signal).catch(() => false);
+    if (this.signal.aborted || callbacks !== this.callbacks) return false;
+    if (!available) {
+      this.fail(t("chatVoiceAccessDenied"));
+      return false;
     }
+    this.canInterrupt = typeof available === "object" && available.interrupt === true;
+    return true;
+  }
+
+  /** Uses the connection that is ready, or opens one. */
+  private async connect(): Promise<void> {
+    if (this.signal.aborted) return;
+    this.link?.close();
+    this.link = undefined;
+    try {
+      const hints = this.isDraft ? transcriptionHints() : undefined;
+      this.linkKey = JSON.stringify(hints) ?? "";
+      const ready = this.isDraft ? await takeWarmLink(this.signal) : undefined;
+      if (this.signal.aborted) {
+        ready?.close();
+        return;
+      }
+      const link = ready ?? new RealtimeLink();
+      this.link = link;
+      link.owner = {
+        onStage: (stage) => this.setState(stage, ...STAGE_LIMIT[stage]),
+        onReady: (created) => {
+          if (!this.isDraft) this.costs.receive(created as UsageEvent);
+          void this.begin();
+        },
+        onEvent: (event) => this.route(link, event),
+        onLost: (reason) => this.recover(reason),
+        onTrack: (track) => {
+          if (this.isDraft || !this.spokenReplies) return;
+          this.output ??= new MediaStream();
+          this.output.addTrack(track);
+          this.audio.srcObject = this.output;
+          this.playAudio();
+        },
+      };
+      if (ready) {
+        await this.begin();
+        return;
+      }
+      const model = this.isDraft ? DRAFT_MODEL : this.model === "default" ? undefined : this.model;
+      await link.negotiate({ scope: this.scope, model, hints }, this.signal);
+    } catch (error) {
+      this.fail(error instanceof LinkError ? error.message : t("coordinatorVoiceOfferFailed"));
+    }
+  }
+
+  /** Starts working for the current task over a link that is ready. */
+  private async begin(): Promise<void> {
+    if (this.signal.aborted || !this.link) return;
+    const { link, callbacks, segment } = this;
+    const signal = AbortSignal.any([this.signal, segment.signal]);
+    const send = (event: object) => {
+      if (!signal.aborted) link.send(event);
+    };
+    try {
+      if (this.isDraft && callbacks.draft) {
+        const turn = new LiveDraft(callbacks.draft, signal, send, (message) => {
+          if (this.turn === turn) this.fail(message);
+        }, () => this.finish(true));
+        this.turn = turn;
+        await this.listen(link);
+        const stream = this.gate?.output ?? this.microphone;
+        if (!signal.aborted && stream) turn.monitor(stream);
+        return;
+      }
+      const only = <A extends unknown[]>(run: (...args: A) => void) => (...args: A) => {
+        if (!signal.aborted) run(...args);
+      };
+      const turn = new CoordinatorVoiceTurn({
+        onCaption: only((text: string) => callbacks.onCaption(text)),
+        ask: callbacks.ask,
+        getActivity: callbacks.getActivity,
+        interrupt: this.canInterrupt ? callbacks.interrupt : undefined,
+        send,
+        listen: () => (signal.aborted ? undefined : this.listen(link)),
+        stopListening: only(() => this.setState("processing", 120_000)),
+        beginNativeWait: only(() => this.setState("waiting")),
+        beginReply: only(() => this.setState("preparing-reply", 120_000)),
+        play: only(() => {
+          this.speaking = true;
+          this.playbackEpoch++;
+          this.audio.muted = false;
+          this.playAudio();
+          this.setState("speaking", 120_000);
+        }),
+        interruptPlayback: only(() => {
+          this.speaking = false;
+          this.audio.muted = true;
+          this.audio.controls = false;
+          this.setState("listening", this.idleTimeoutMs, null);
+        }),
+      }, signal, this.voice, this.spokenReplies);
+      this.turn = turn;
+      await turn.receive({ type: "session.created" });
+    } catch (error) {
+      if (!signal.aborted) this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed"));
+    }
+  }
+
+  private async listen(link: RealtimeLink): Promise<void> {
+    const { segment } = this;
+    const track = (this.gate?.output ?? this.microphone)?.getAudioTracks()[0];
+    if (!track) throw new Error(t("errNoMicrophone"));
+    await link.attach(track).catch(() => {
+      throw new Error(t("coordinatorVoiceMicrophoneAttachFailed"));
+    });
+    if (this.signal.aborted || segment.signal.aborted) return;
+    this.speaking = false;
+    this.audio.controls = false;
+    this.setState("listening", this.idleTimeoutMs, null);
+    this.gate?.send();
+    if (!this.paused && !this.userMuted) this.setMicrophoneLive(true);
+    if (this.finishing) void this.completeFinish(this.finishing);
+  }
+
+  private route(link: RealtimeLink, event: LinkEvent): void {
+    if (this.signal.aborted) return;
+    for (const earlier of this.draining) {
+      if (earlier.owns(event.item_id)) return earlier.receive(event);
+    }
+    if (!this.isDraft) this.costs.receive(event as UsageEvent);
+    if (link.isRetired(event.item_id)) return;
+    // Until the line is drawn, unknown audio can only be from before it.
+    if (this.leaving) return this.leaving.receive(event);
+    const { turn } = this;
+    if (!turn) return;
+    try {
+      if (this.userMuted && (
+        event.type === "input_audio_buffer.speech_started" || event.type === "input_audio_buffer.committed"
+      )) {
+        turn.discardSpeechInput(event.item_id);
+        return;
+      }
+      // A phrase can start just before the silence deadline. The committed
+      // turn installs the processing deadline and resumes listening afterwards.
+      if (event.type === "input_audio_buffer.speech_started" && this.state === "listening") clearTimeout(this.timer);
+      if (turn instanceof LiveDraft) {
+        if (this.userMuted && event.type !== "error") return;
+        if (this.state === "listening" && event.type === "conversation.item.input_audio_transcription.delta") {
+          this.setDeadline(this.idleTimeoutMs, null);
+        }
+        turn.receive(event);
+        return;
+      }
+      void turn.receive(event).catch((error: unknown) => {
+        if (this.turn === turn) this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed"));
+      });
+    } catch (error) {
+      this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed"));
+    }
+  }
+
+  /** The connection dropped. Dictation can continue, because speech is buffered. */
+  private recover(reason: StringKey): void {
+    if (this.signal.aborted) return;
+    for (const earlier of this.draining) earlier.salvageAll();
+    const { turn } = this;
+    if (this.state === "finishing" && turn instanceof LiveDraft) {
+      turn.salvageAll();
+      return;
+    }
+    // While moving, attach() notices that the link is gone and opens another.
+    if (this.state === "switching") return;
+    const now = performance.now();
+    if (!(turn instanceof LiveDraft) || !this.gate || this.state !== "listening" || now - this.recoveredAt < RECOVERY_INTERVAL_MS) {
+      this.fail(t(this.speaking ? "coordinatorVoiceConnectionLost" : reason));
+      return;
+    }
+    this.recoveredAt = now;
+    turn.salvageAll();
+    this.turn = undefined;
+    this.segment.abort();
+    this.segment = new AbortController();
+    void this.gate.hold();
+    void this.connect();
+  }
+
+  /**
+   * Lets go of the current task but stays connected, so attach() can continue
+   * in the next one. Returns false if this run cannot be moved.
+   */
+  detach(): boolean {
+    if (this.signal.aborted || this.finishing || !this.link?.open) return false;
+    const switching = this.state === "switching";
+    if (!switching && (this.isDraft ? this.state !== "listening" : !UPLINK_STATES.has(this.state) && this.state !== "processing")) {
+      return false;
+    }
+    const previous = this.callbacks;
+    this.generation++;
+    this.callbacks = DETACHED;
+    // Speech from a task that never got ready must not reach the next one.
+    if (switching && !this.turn) this.gate?.clear();
+    else this.moving = this.isDraft ? this.leaveDraft(this.link) : this.leaveConversation(this.link);
+    this.setState("switching");
+    previous.onCaption("");
+    previous.onState("idle");
+    return true;
+  }
+
+  private async leaveDraft(link: RealtimeLink): Promise<boolean> {
+    const { turn, segment, scope, gate } = this;
+    this.turn = undefined;
+    this.segment = new AbortController();
+    if (!(turn instanceof LiveDraft)) return false;
+    turn.leave((text) => deliverLate(scope, text));
+    this.draining.add(turn);
+    this.leaving = turn;
+    await gate?.hold();
+    await wait(UPLINK_SETTLE_MS);
+    if (this.signal.aborted) return false;
+    void turn.finish().finally(() => {
+      this.draining.delete(turn);
+      segment.abort();
+    });
+    const separated = await link.separate();
+    if (this.leaving === turn) this.leaving = undefined;
+    return separated;
+  }
+
+  private async leaveConversation(link: RealtimeLink): Promise<boolean> {
+    // The agent keeps working on what it was already asked. Its answer is in
+    // that task's chat, and is not read out in another task.
+    this.segment.abort();
+    this.segment = new AbortController();
+    this.turn = undefined;
+    this.speaking = false;
+    this.audio.muted = true;
+    this.audio.controls = false;
+    await wait(UPLINK_SETTLE_MS);
+    return !this.signal.aborted && link.forget();
+  }
+
+  /** Continues in another task. */
+  attach(audio: HTMLAudioElement, callbacks: VoiceCallbacks, scope: { taskId: string; sessionId: string }): void {
+    if (this.signal.aborted) return;
+    const generation = ++this.generation;
+    this.callbacks = callbacks;
+    this.scope = scope;
+    if (audio !== this.audio) {
+      const source = this.audio.srcObject;
+      this.audio.pause();
+      this.audio.srcObject = null;
+      this.audio = audio;
+      if (source) audio.srcObject = source;
+      this.watchAudio();
+    }
+    this.setState("switching", 20_000);
+    if (this.microphoneLive) callbacks.onMicrophone?.(true);
+    void (async () => {
+      const current = () => !this.signal.aborted && generation === this.generation;
+      const [allowed, separated] = await Promise.all([this.isDraft || this.checkAccess(), this.moving]);
+      if (!current() || !allowed) return;
+      this.costs = this.costs.forScope(scope);
+      if (separated && this.link?.open) await this.begin();
+      else await this.connect();
+    })();
+  }
+
+  /**
+   * The user moved on while the last words were still being transcribed.
+   * Completes in the background; nothing else has to wait for it.
+   */
+  release(): boolean {
+    if (this.signal.aborted || !this.finishing) return false;
+    const { callbacks: previous, scope } = this;
+    this.callbacks = { ...DETACHED, onFinished: previous.onFinished?.bind(previous) };
+    if (this.turn instanceof LiveDraft) this.turn.leave((text) => deliverLate(scope, text));
+    expectWarmLink(new Promise((resolve) => { this.onEnded = resolve; }));
+    previous.onState("idle");
+    return true;
+  }
+
+  private watchAudio(): void {
+    this.audioEvents.abort();
+    this.audioEvents = new AbortController();
+    this.audio.addEventListener("playing", () => {
+      if (this.signal.aborted || !this.speaking || !this.audio.controls) return;
+      this.audio.controls = false;
+      this.setState("speaking", 120_000);
+    }, { signal: this.audioEvents.signal });
   }
 
   enableMicrophone(): void {
@@ -373,25 +498,108 @@ export class CoordinatorVoiceConnection {
     if (this.signal.aborted || this.userMuted === muted) return;
     this.userMuted = muted;
     this.syncMicrophone();
+    if (muted) this.gate?.clear();
     if (this.state === "listening") this.setDeadline(this.idleTimeoutMs, null);
     if (muted) {
       try {
-        if (!(this.turn instanceof LiveDraft) || this.eventChannel?.readyState === "open") this.turn?.discardSpeechInput();
+        if (!(this.turn instanceof LiveDraft) || this.link?.open) this.turn?.discardSpeechInput();
       } catch (error) {
         this.fail(error instanceof Error ? error.message : t("coordinatorVoiceFailed"));
       }
     }
   }
 
+  get isPaused() {
+    return this.paused;
+  }
+
+  /** Push-to-talk for conversations. Silence then ends the utterance normally. */
+  setPaused(paused: boolean): void {
+    if (this.signal.aborted || this.paused === paused) return;
+    this.paused = paused;
+    this.syncMicrophone();
+    if (this.state === "listening") this.setDeadline(this.idleTimeoutMs, null);
+    if (paused || UPLINK_STATES.has(this.state)) this.setMicrophoneLive(!paused);
+  }
+
+  /** Ends dictation without losing words that are still on their way. */
+  finish(byCommand = false): void {
+    if (this.signal.aborted || this.finishing) return;
+    // Nothing was recorded unless speech is buffered or already streaming.
+    if (!this.isDraft || !this.microphone || (this.state !== "listening" && !this.gate)) {
+      this.stop();
+      return;
+    }
+    const finishing = { byCommand };
+    this.finishing = finishing;
+    this.setMicrophoneLive(false);
+    if (this.state === "listening") {
+      void this.completeFinish(finishing);
+      return;
+    }
+    // Still connecting. Stop recording now and finish once connected.
+    setTimeout(() => {
+      if (this.finishing === finishing) this.gate?.capture(false);
+    }, RELEASE_TAIL_MS);
+  }
+
+  /** Continues the same run if the user talks again while it is finishing. */
+  resume(): boolean {
+    if (this.signal.aborted || !this.finishing) return false;
+    this.finishing = undefined;
+    this.gate?.capture(true);
+    if (this.turn instanceof LiveDraft) this.turn.resume();
+    if (this.state === "finishing") this.setState("listening", this.idleTimeoutMs, null);
+    this.setMicrophoneLive(true);
+    return true;
+  }
+
+  private async completeFinish(finishing: { byCommand: boolean }): Promise<void> {
+    const current = () => !this.signal.aborted && this.finishing === finishing;
+    this.setState("finishing", 45_000, null);
+    await wait(RELEASE_TAIL_MS);
+    if (!current()) return;
+    if (this.gate) await this.gate.drain(30_000);
+    else this.microphone?.getAudioTracks().forEach((track) => { track.enabled = false; });
+    if (!current()) return;
+    await wait(UPLINK_SETTLE_MS);
+    if (!current() || !(this.turn instanceof LiveDraft)) return;
+    const draft = this.turn;
+    await draft.finish();
+    if (!current()) return;
+    const { onFinished } = this.callbacks;
+    this.stop();
+    onFinished?.({ unsent: draft.hasUnsentText, byCommand: finishing.byCommand });
+  }
+
+  private setMicrophoneLive(live: boolean): void {
+    if (this.microphoneLive === live) return;
+    this.microphoneLive = live;
+    this.callbacks.onMicrophone?.(live);
+  }
+
   stop(): void {
+    this.end(this.isDraft);
+  }
+
+  private end(keepLink: boolean): void {
     if (this.signal.aborted) return;
+    // Words from a task the user already left are not theirs to discard here.
+    for (const earlier of this.draining) earlier.salvageAll();
+    this.draining.clear();
+    this.setMicrophoneLive(false);
     this.costs.streaming(false);
     this.controller.abort();
+    this.audioEvents.abort();
     this.turn = undefined;
     clearTimeout(this.timer);
+    if (this.link && keepLink) keepLinkReady(this.link, this.linkKey, this.scope);
+    else this.link?.close();
+    this.link = undefined;
+    this.onEnded?.();
     this.releaseMicrophone();
-    this.eventChannel?.close();
-    this.peer?.close();
+    this.gate?.close();
+    this.gate = undefined;
     this.audio.pause();
     this.audio.controls = false;
     this.audio.muted = false;
@@ -411,7 +619,18 @@ export class CoordinatorVoiceConnection {
         return false;
       }
       this.microphone = stream;
+      if (this.isDraft) {
+        const gate = await SpeechGate.open(stream);
+        if (this.signal.aborted) {
+          gate?.close();
+          stream.getTracks().forEach((track) => track.stop());
+          return false;
+        }
+        this.gate = gate;
+      }
       this.syncMicrophone();
+      // Buffered from here on, so the user can already speak.
+      if (this.gate && !this.userMuted) this.setMicrophoneLive(true);
       return true;
     } catch (error) {
       const micError = mapMicError(error);
@@ -427,8 +646,12 @@ export class CoordinatorVoiceConnection {
   }
 
   private syncMicrophone(): void {
-    const enabled = !this.userMuted && UPLINK_STATES.has(this.state);
-    if (this.callbacks.draft) this.costs.streaming(enabled && this.state === "listening" && !this.signal.aborted);
+    // With a buffer the microphone is useful before the connection is.
+    const enabled = !this.userMuted && !this.paused &&
+      (!!this.gate || this.state === "finishing" || UPLINK_STATES.has(this.state));
+    if (this.isDraft) {
+      this.costs.streaming(enabled && (this.state === "listening" || this.state === "finishing") && !this.signal.aborted);
+    }
     this.microphone?.getAudioTracks().forEach((track) => { track.enabled = enabled; });
   }
 
@@ -469,7 +692,9 @@ export class CoordinatorVoiceConnection {
 
   private fail(message: string): void {
     if (this.signal.aborted) return;
-    this.stop();
-    this.callbacks.onError(message);
+    if (this.turn instanceof LiveDraft && this.callbacks.draft === undefined) this.turn.salvageAll();
+    const { onError } = this.callbacks;
+    this.end(false);
+    onError(message);
   }
 }

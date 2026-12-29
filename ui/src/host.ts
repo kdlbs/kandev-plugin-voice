@@ -20,6 +20,11 @@ export interface PluginComposerCapability {
   insertText(text: string): { status: "inserted" | "ignored" | "unavailable" };
   focus(): { status: "focused" | "unavailable" };
   submit(): Promise<PluginComposerSubmitResult>;
+  /** The next three exist on newer hosts only. */
+  insertLineBreak?(): { status: "inserted" | "unavailable" };
+  /** Takes back the latest change made through this capability. */
+  undo?(): { status: "undone" | "nothing" | "unavailable" };
+  clear?(): { status: "cleared" | "nothing" | "unavailable" };
   interrupt?(signal: AbortSignal): Promise<{ status: "cancelled" | "idle" | "unavailable" }>;
 }
 
@@ -120,6 +125,8 @@ export interface PluginPersonalSettingsSlotProps {
   status: PluginStatusName;
   isAdministrator: boolean;
   shortcutLink(bindingId: string): PluginShortcutLink | null;
+  /** Newer hosts: attach ref to an empty div to place that shortcut's recorder there. */
+  shortcutEditor?(bindingId: string): { ref: (node: HTMLDivElement | null) => void } | null;
 }
 
 export interface PluginHostApi {

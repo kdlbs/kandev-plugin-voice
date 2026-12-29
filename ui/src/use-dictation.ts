@@ -5,7 +5,7 @@ import { t } from "./strings";
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { detectVoiceCapabilities, resolveActiveEngine, type ResolvedEngine, type VoiceCapabilities } from "./capabilities";
-import { DictationController, type DictationSnapshot } from "./dictation";
+import { DictationController, type DictationOptions, type DictationSnapshot } from "./dictation";
 import { serverRelayAvailable } from "./engines/server-relay";
 import { getSettings, loadSettings, subscribeSettings, type VoiceSettings } from "./settings";
 import { host } from "./host";
@@ -60,6 +60,11 @@ export type UseDictationResult = {
   start: () => void;
   stop: () => void;
   cancel: () => void;
+  /** Hands the running recording over to the next composer, if it can move. */
+  park: () => DictationController | undefined;
+  adopt: (controller: DictationController) => void;
+  /** Lets the last words arrive in the background. */
+  leave: () => boolean;
 };
 
 export type UseDictationOptions = {
@@ -72,6 +77,8 @@ export type UseDictationOptions = {
   onSpeechError?: (code: string) => void;
   onTranscript: (text: string) => void;
   onError?: (error: VoiceError) => void;
+  /** Receives words that finish after the user moved on. Without it they are dropped. */
+  onLate?: (text: string) => void;
   /** Cancels the run whenever this changes: the task/session/composer identity. */
   runScope: string;
 };
@@ -86,43 +93,70 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   // Latest-value refs so the controller, which outlives any single render,
   // always reads current settings and callbacks.
-  const latest = useRef({ settings, engine, costs: options.costs, onTranscript: options.onTranscript, onError: options.onError });
+  const latest = useRef({ ...options, settings, engine });
   useLayoutEffect(() => {
-    latest.current = { settings, engine, costs: options.costs, onTranscript: options.onTranscript, onError: options.onError };
+    latest.current = { ...options, settings, engine };
   });
 
-  const controller = useMemo(
-    () =>
-      new DictationController({
-        readConfig: () => ({
-          continuous: options.continuous,
-          localFallback: !options.testEngine && latest.current.settings.engine === "auto" && caps.whisperWeb,
-          engine: options.testEngine ?? latest.current.engine,
-          language: latest.current.settings.language,
-          whisperWebModel: latest.current.settings.whisperWebModel,
-        }),
-        readCosts: () => latest.current.costs,
-        onCapture: options.onCapture,
-        onSpeechError: options.onSpeechError,
-        onTranscript: (text) => latest.current.onTranscript(text),
-        onFallback: () => host().toast(t("localFallback")),
-        onError: (error) => latest.current.onError?.(error),
-      }),
-    [options.continuous, options.testEngine, options.onCapture, options.onSpeechError, caps],
-  );
+  const [bridge] = useState((): DictationOptions => ({
+    readConfig: () => {
+      const { settings, engine, continuous, testEngine } = latest.current;
+      return {
+        continuous,
+        localFallback: !testEngine && settings.engine === "auto" && caps.whisperWeb,
+        engine: testEngine ?? engine,
+        language: settings.language,
+        whisperWebModel: settings.whisperWebModel,
+        hints: { languages: settings.cloudLanguages, keywords: settings.vocabulary },
+      };
+    },
+    readCosts: () => latest.current.costs,
+    onCapture: (stream) => latest.current.onCapture?.(stream),
+    onSpeechError: (code) => latest.current.onSpeechError?.(code),
+    onTranscript: (text) => latest.current.onTranscript(text),
+    onFallback: () => host().toast(t("localFallback")),
+    onError: (error) => latest.current.onError?.(error),
+  }));
+  const [controller, setController] = useState(() => new DictationController(bridge));
+  /** The controller this composer answers for. Cleared once it is handed over. */
+  const owned = useRef<DictationController | null>(null);
+
+  const leave = useCallback(() => {
+    const { onLate } = latest.current;
+    if (owned.current !== controller || !onLate || !controller.leave(onLate)) return false;
+    owned.current = null;
+    setController(new DictationController(bridge));
+    return true;
+  }, [controller, bridge]);
 
   useLayoutEffect(() => {
-    controller.attach();
-    return () => controller.dispose();
-  }, [controller]);
+    owned.current = controller;
+    controller.attach(bridge);
+    return () => {
+      if (owned.current !== controller) return;
+      const { onLate } = latest.current;
+      if (!onLate || !controller.leave(onLate)) controller.dispose();
+      owned.current = null;
+    };
+  }, [controller, bridge]);
 
-  // A task, session or composer switch abandons whatever is recording. The
-  // transcript belongs to the conversation the user was looking at when they
-  // started speaking, and there is no safe way to move it.
+  // A task, session or composer switch abandons whatever is recording, unless
+  // it was handed over first.
   const { runScope } = options;
   useLayoutEffect(() => {
-    return () => controller.cancel();
+    return () => {
+      if (owned.current === controller) controller.cancel();
+    };
   }, [controller, runScope]);
+
+  const park = useCallback(() => {
+    const { onLate } = latest.current;
+    if (owned.current !== controller || !onLate || !controller.park(onLate)) return;
+    owned.current = null;
+    setController(new DictationController(bridge));
+    return controller;
+  }, [controller, bridge]);
+  const adopt = useCallback((next: DictationController) => setController(next), []);
 
   // Switching Whisper size mid-session must drop the old model rather than
   // keep hundreds of megabytes resident.
@@ -147,7 +181,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     if (options.testEngine === "whisperWeb") controller.releaseWhisperModel();
   }, [controller, options.testEngine]);
 
-  return { engine, supported: engine !== null, snapshot, start, stop, cancel };
+  return { engine, supported: engine !== null, snapshot, start, stop, cancel, park, adopt, leave };
 }
 
 /**

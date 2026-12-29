@@ -15,7 +15,7 @@ export function ModeCosts({ mode }: { mode: "agent" | "cloud" }) {
       <summary>{t("modeCosts")}</summary>
       <dl className="kv-tool-list">
         {mode === "cloud"
-          ? ([DRAFT_MODEL, "whisper-1"] as const).map((model) => (
+          ? ([DRAFT_MODEL, "gpt-transcribe"] as const).map((model) => (
               <div key={model}>
                 <dt>{model}</dt>
                 <dd>

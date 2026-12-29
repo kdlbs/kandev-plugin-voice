@@ -50,6 +50,7 @@ it("keeps mode switches, task switching preferences, and toolbar layout independ
   const cloud = screen.getByRole("region", { name: "Cloud dictation" });
   const talk = screen.getByRole("region", { name: "Talk to agent" });
   expect(within(device).getByLabelText("Dictation engine")).toBeTruthy();
+  expect(within(device).getByRole("button", { name: "Device dictation settings" }).getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(within(cloud).getByLabelText("Enable Cloud dictation"));
   const live = within(cloud).getByRole("button", { name: "Live" });
   const recorded = within(cloud).getByRole("button", { name: "Recorded" });
@@ -68,6 +69,7 @@ it("keeps mode switches, task switching preferences, and toolbar layout independ
     toolbar: "combined", cloudEnabled: true, cloudFollowsTasks: false,
     deviceEnabled: true, deviceFollowsTasks: true, agentEnabled: true, agentFollowsTasks: true,
   });
+  fireEvent.click(within(talk).getByRole("button", { name: "Talk to agent settings" }));
   expect(within(talk).getByLabelText("Voice").textContent).toBe("marin");
   fireEvent.click(within(talk).getByRole("button", { name: "GPT-Realtime-2.1" }));
   fireEvent.click(within(talk).getByLabelText("Spoken replies"));
@@ -79,7 +81,7 @@ it("keeps mode switches, task switching preferences, and toolbar layout independ
   expect(within(cloud).getByText("Costs and examples").closest("details")?.open).toBe(false);
 });
 
-it("shows tap behavior on touch without changing the stored desktop mode", async () => {
+it("hides shortcut settings on touch without changing the stored desktop mode", async () => {
   const host = installFakeHost({
     useResponsiveBreakpoint: () => ({ isMobile: true }),
     ui: {
@@ -91,17 +93,88 @@ it("shows tap behavior on touch without changing the stored desktop mode", async
   });
   host.storage.values.set(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`, {
     ...DEFAULT_SETTINGS,
-    mode: "hold",
+    cloudEnabled: true,
+    cloudMode: "hold",
   });
 
   render(createElement(VoiceSettingsPage));
 
-  const touchMode = await screen.findByTestId("voice-plugin-touch-mode");
-  expect(within(touchMode).getByText(/Tap to start or stop recording/)).toBeTruthy();
-  expect(screen.queryByTestId("voice-plugin-mode")).toBeNull();
+  const cloud = await screen.findByRole("region", { name: "Cloud dictation" });
+  expect(await within(cloud).findByText("Send when I stop")).toBeTruthy();
+  expect(within(cloud).getByText("Stop after silence")).toBeTruthy();
+  expect(screen.queryByText("Shortcut behaviour")).toBeNull();
+  expect(screen.queryByText("Keyboard shortcut")).toBeNull();
   expect(host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`)).toMatchObject({
-    mode: "hold",
+    cloudMode: "hold",
   });
+});
+
+it("gives every mode its own shortcut, hold setting and send setting", async () => {
+  const host = installFakeHost({
+    store: {
+      getState: () => ({ userSettings: { keyboardShortcuts: {
+        "plugin:kandev-plugin-voice:cloud-dictation": { key: "j", modifiers: { ctrlOrCmd: true, alt: true } },
+        "plugin:kandev-plugin-voice:talk-to-agent": { key: "" },
+      } } }),
+      subscribe: () => () => {},
+    } as never,
+    ui: {
+      Label: "label",
+      Switch: ({ checked, onCheckedChange, ...props }: { checked: boolean; onCheckedChange(value: boolean): void }) =>
+        createElement("button", { ...props, role: "switch", "aria-checked": checked, onClick: () => onCheckedChange(!checked) }),
+      Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
+      SelectValue: () => useContext(SelectContext).value,
+      Alert: "div", AlertDescription: "p",
+    },
+  });
+  const saved = () => host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`);
+  render(createElement(VoiceSettingsPage));
+  const cloud = await screen.findByRole("region", { name: "Cloud dictation" });
+  fireEvent.click(within(cloud).getByLabelText("Enable Cloud dictation"));
+  expect(within(cloud).getByText("Ctrl+Alt+J")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Device dictation" })).getAllByText("Ctrl+Shift+M").length).toBeGreaterThan(0);
+  expect(within(screen.getByRole("region", { name: "Talk to agent" })).getAllByText("Not set").length).toBeGreaterThan(0);
+  expect(within(cloud).getByText("Stop after silence")).toBeTruthy();
+  fireEvent.click(within(cloud).getByRole("button", { name: "Hold to talk" }));
+  expect(within(cloud).queryByText("Stop after silence")).toBeNull();
+  const send = within(cloud).getByRole("switch", { name: "Send on release" });
+  expect(send.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(send);
+  expect(saved()).toMatchObject({ cloudMode: "hold", cloudAutoSend: true, deviceMode: "toggle", deviceAutoSend: false, agentMode: "toggle" });
+});
+
+it("edits vocabulary, languages and the send phrase", async () => {
+  const host = installFakeHost({
+    ui: {
+      Label: "label", Switch: () => null,
+      Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
+      SelectValue: () => useContext(SelectContext).value,
+      Alert: "div", AlertDescription: "p",
+    },
+  });
+  host.storage.values.set(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`, { ...DEFAULT_SETTINGS, cloudEnabled: true });
+  const saved = () => host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`);
+  render(createElement(VoiceSettingsPage));
+
+  const words = await screen.findByLabelText("Vocabulary");
+  fireEvent.change(words, { target: { value: "Postgres, QA , E2E" } });
+  fireEvent.keyDown(words, { key: "Enter" });
+  expect(saved()).toMatchObject({ vocabulary: ["Kandev", "QA", "PR", "CI", "Postgres", "E2E"] });
+  fireEvent.click(screen.getByRole("button", { name: "Remove Kandev" }));
+  expect(saved()).toMatchObject({ vocabulary: ["QA", "PR", "CI", "Postgres", "E2E"] });
+
+  fireEvent.change(await screen.findByLabelText("Languages"), { target: { value: "pt" } });
+  expect(saved()).toMatchObject({ cloudLanguages: ["pt"] });
+
+  const phrase = screen.getByLabelText("Send phrase");
+  fireEvent.change(phrase, { target: { value: "send" } });
+  fireEvent.blur(phrase);
+  expect(screen.getByRole("alert").textContent).toContain("at least two words");
+  expect(saved()).toMatchObject({ sendPhrase: "" });
+  fireEvent.change(phrase, { target: { value: "ship it" } });
+  fireEvent.keyDown(phrase, { key: "Enter" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(saved()).toMatchObject({ sendPhrase: "ship it" });
 });
 
 it("links the personal section to the declared dictation shortcut", async () => {
@@ -128,9 +201,9 @@ it("links the personal section to the declared dictation shortcut", async () => 
     }),
   );
 
-  const link = await screen.findByTestId("voice-plugin-shortcut-link");
+  const link = await screen.findByTestId("voice-shortcut-device-link");
   expect(link.getAttribute("href")).toBe("#plugin-shortcut-toggle");
-  expect(link.textContent).toBe("Edit dictation shortcut");
+  expect(link.textContent).toBe("Change");
 });
 
 it.each([
@@ -198,7 +271,7 @@ it("connects the select trigger to its help on the host row path", async () => {
   );
 });
 
-it("shows engine help inline and keeps recording preferences collapsed", async () => {
+it("shows engine help inline", async () => {
   installFakeHost({
     ui: {
       Label: "label", Switch: () => null,
@@ -209,7 +282,6 @@ it("shows engine help inline and keeps recording preferences collapsed", async (
   });
   render(createElement(VoiceSettingsPage));
   expect(await screen.findByText(/Uses the first available engine/)).toBeTruthy();
-  expect(screen.getByText("Language, recording, shortcuts and silence timeout").closest("details")?.open).toBe(false);
   expect(screen.queryByText(/Ask an administrator/)).toBeNull();
 });
 
@@ -234,6 +306,7 @@ it("checks Realtime signaling only on request without asking for microphone acce
   host.api.invokeAction = vi.fn().mockResolvedValueOnce({status: "untested"}).mockResolvedValue({status: "ready"});
   try {
     render(createElement(VoiceSettingsPage));
+    fireEvent.click(await screen.findByRole("button", {name: "Talk to agent settings"}));
     const button = await screen.findByRole("button", {name: "Test connection"});
     expect(offer).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -266,7 +339,8 @@ it("mounts the host installation form only for admins and waits for Save before 
     {slotProps: {...slotProps, isAdministrator: admin}},
   );
   const view = render(page(true));
-  const setup = screen.getByText("OpenAI setup").closest("details")!;
+  fireEvent.click(screen.getByRole("button", {name: "Talk to agent settings"}));
+  const setup = screen.getByText("OpenAI API key").closest("details")!;
   setup.open = true;
   expect(ref).toHaveBeenCalledWith(screen.getByTestId("voice-installation-form"));
   expect(screen.getByRole("link", {name: /Create an API key/}).getAttribute("href")).toBe("https://platform.openai.com/api-keys");
@@ -275,7 +349,7 @@ it("mounts the host installation form only for admins and waits for Save before 
   view.rerender(page(false));
   expect(ref.mock.calls.at(-1)?.[0]).toBeNull();
   expect(screen.queryByTestId("voice-installation-form")).toBeNull();
-  expect(screen.queryByText("OpenAI setup")).toBeNull();
+  expect(screen.queryByText("OpenAI API key")).toBeNull();
 });
 
 
@@ -299,7 +373,47 @@ it("opts into usage storage and shows personal estimates only on a supporting ho
   expect(await screen.findByText("1.00 min")).toBeTruthy();
   expect(screen.getByText("Estimated · $0.017")).toBeTruthy();
   const toggle = screen.getByLabelText("Track my voice usage");
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(toggle);
-  await waitFor(() => expect(host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`)).toMatchObject({trackCosts:true}));
+  await waitFor(() => expect(host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`)).toMatchObject({trackCosts:false}));
+});
+
+it("places Kandev's shortcut recorder in each mode and lets dictation stay connected", async () => {
+  const host = installFakeHost({
+    ui: {
+      Label: "label", Switch: ({ id, checked, onCheckedChange }: { id: string; checked: boolean; onCheckedChange(value: boolean): void }) =>
+        createElement("button", { id, role: "switch", "aria-checked": checked, onClick: () => onCheckedChange(!checked) }),
+      Select, SelectContent: Fragment, SelectItem: Option, SelectTrigger: "button",
+      SelectValue: () => useContext(SelectContext).value,
+      Alert: "div", AlertDescription: "p",
+    },
+  });
+  host.storage.values.set(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`, { ...DEFAULT_SETTINGS, cloudEnabled: true });
+  const refs: Record<string, ReturnType<typeof vi.fn<(node: HTMLDivElement | null) => void>>> = {
+    "toggle-dictation": vi.fn(), "cloud-dictation": vi.fn(), "talk-to-agent": vi.fn(),
+  };
+  render(createElement(VoiceSettingsPage as (props: VoiceSettingsPageProps) => ReactElement, {
+    slotProps: {
+      pluginId: "kandev-plugin-voice", status: "active", isAdministrator: false,
+      shortcutLink: () => ({ href: "#", onClick() {} }),
+      shortcutEditor: (id: string) => ({ ref: refs[id]! }),
+    },
+  }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cloud dictation settings" }).hasAttribute("disabled")).toBe(false));
+  for (const mode of ["Device dictation", "Cloud dictation", "Talk to agent"]) {
+    fireEvent.click(await screen.findByRole("button", { name: `${mode} settings` }));
+  }
+  for (const [mode, id] of [["device", "toggle-dictation"], ["cloud", "cloud-dictation"], ["agent", "talk-to-agent"]] as const) {
+    expect(refs[id]).toHaveBeenLastCalledWith(screen.getByTestId(`voice-shortcut-${mode}-editor`));
+    expect(screen.queryByTestId(`voice-shortcut-${mode}-link`)).toBeNull();
+  }
+  expect(screen.getByText(/Kandev, new line/)).toBeTruthy();
+  const saved = () => host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`);
+  for (const [name, value] of [["1 minute", "1m"], ["5 minutes", "5m"], ["30 minutes", "30m"]]) {
+    fireEvent.click(screen.getByRole("button", { name: `${name} after use` }));
+    await waitFor(() => expect(saved()).toMatchObject({ cloudKeepReady: value }));
+  }
+  fireEvent.click(screen.getByLabelText("Keep connection ready"));
+  await waitFor(() => expect(saved()).toMatchObject({ cloudStayConnected: false, cloudKeepReady: "30m" }));
+  expect(screen.queryByRole("button", { name: "30 minutes after use" })).toBeNull();
 });

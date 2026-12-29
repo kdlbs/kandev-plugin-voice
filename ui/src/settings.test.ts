@@ -42,18 +42,21 @@ describe("normalizeSettings", () => {
     ).toEqual({
       ...DEFAULT_SETTINGS,
       enabled: false,
-      trackCosts: false,
       showDictationButton: true,
       engine: "whisperWeb",
       language: "pt-PT",
-      mode: "hold",
-      autoSend: true,
+      deviceMode: "hold",
+      deviceAutoSend: true,
       whisperWebModel: "small",
-      idleTimeout: "45s",
       spokenReplies: true,
       coordinatorVoice: "cedar",
       realtimeModel: "gpt-realtime-2.1",
     });
+  });
+
+  it("tracks usage unless it was turned off", () => {
+    expect(normalizeSettings({}).trackCosts).toBe(true);
+    expect(normalizeSettings({ trackCosts: false }).trackCosts).toBe(false);
   });
 
   it("rejects a value an older or malicious writer could have left behind", () => {
@@ -69,6 +72,34 @@ describe("normalizeSettings", () => {
       realtimeModel: "unknown",
     });
     expect(result).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe("settings saved before every mode had its own", () => {
+  it("carries shared recording settings into recorded cloud dictation", () => {
+    expect(normalizeSettings({
+      cloudEnabled: true, cloudEngine: "recorded", mode: "hold", autoSend: true, idleTimeout: "5m",
+    })).toMatchObject({
+      deviceMode: "hold", cloudMode: "hold", deviceAutoSend: true, cloudAutoSend: true,
+      cloudIdleTimeout: "5m", agentIdleTimeout: "5m",
+    });
+  });
+
+  it("does not make live dictation or conversations obey settings they ignored", () => {
+    expect(normalizeSettings({ cloudEngine: "live", mode: "hold", autoSend: true })).toMatchObject({
+      cloudMode: "toggle", cloudAutoSend: false, agentMode: "toggle",
+    });
+  });
+
+  it("prefers the new values once they are saved", () => {
+    expect(normalizeSettings({ mode: "hold", autoSend: true, deviceMode: "toggle", deviceAutoSend: false }))
+      .toMatchObject({ deviceMode: "toggle", deviceAutoSend: false });
+  });
+
+  it("cleans up vocabulary and language lists", () => {
+    const result = normalizeSettings({ vocabulary: [" QA ", "QA", "", 7, "PR"], cloudLanguages: ["pt", "pt-PT", "en"] });
+    expect(result.vocabulary).toEqual(["QA", "PR"]);
+    expect(result.cloudLanguages).toEqual(["pt", "en"]);
   });
 });
 
@@ -89,10 +120,10 @@ describe("loadSettings", () => {
     expect(host.storage.get).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps dictation working when storage is unreadable", async () => {
+  it("keeps dictation working, without tracking usage, when storage is unreadable", async () => {
     host.storage.get.mockRejectedValueOnce(new Error("offline"));
 
-    await expect(loadSettings()).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(loadSettings()).resolves.toEqual({ ...DEFAULT_SETTINGS, trackCosts: false });
   });
 });
 
@@ -113,13 +144,13 @@ describe("updateSettings", () => {
 
   it("applies optimistically, persists, and notifies subscribers", async () => {
     const seen: boolean[] = [];
-    subscribeSettings(() => seen.push(getSettings().autoSend));
+    subscribeSettings(() => seen.push(getSettings().cloudAutoSend));
 
-    await updateSettings({ autoSend: true });
+    await updateSettings({ cloudAutoSend: true });
 
-    expect(getSettings().autoSend).toBe(true);
+    expect(getSettings().cloudAutoSend).toBe(true);
     expect(seen).toContain(true);
-    expect(host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`)).toMatchObject({ autoSend: true });
+    expect(host.storage.values.get(`instance/${SETTINGS_SCOPE_ID}/${SETTINGS_KEY}`)).toMatchObject({ cloudAutoSend: true });
   });
 
   it("rolls the cache back when the write fails, so the UI never shows an unsaved value", async () => {

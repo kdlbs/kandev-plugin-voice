@@ -121,9 +121,19 @@ export function watchPauses(stream: MediaStream, split: (speech: boolean) => voi
       lastSpeech = undefined;
     }
   }, 50);
-  return () => {
-    clearInterval(timer);
-    void context.close();
-    return lastSpeech !== undefined || !sampled;
+  const heard = () => lastSpeech !== undefined || !sampled;
+  return {
+    /** Whether the clip that ends now contains speech. */
+    cut() {
+      const speech = heard();
+      start = performance.now();
+      lastSpeech = undefined;
+      return speech;
+    },
+    stop() {
+      clearInterval(timer);
+      void context.close();
+      return heard();
+    },
   };
 }

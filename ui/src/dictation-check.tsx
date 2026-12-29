@@ -240,7 +240,7 @@ export function DictationCheck({
       )}
       {attempted && (
         <details style={{ fontSize: 12, color: "var(--muted-foreground)", overflowWrap: "anywhere" }}>
-          <summary style={{ cursor: "pointer", minHeight: touch ? 44 : 24 }}>{t("testDetails")}</summary>
+          <summary style={{ cursor: "pointer", minHeight: touch ? 32 : 24 }}>{t("testDetails")}</summary>
           <div>
             {t("testDevice")} · {reading.device || t("testDefault")}
           </div>

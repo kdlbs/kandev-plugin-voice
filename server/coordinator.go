@@ -23,14 +23,16 @@ const (
 	defaultRealtimeModel = "gpt-realtime-2.1-mini"
 	sdpMediaType         = "application/sdp"
 	maxSDPBytes          = 64 << 10
+	hintsHeader          = "X-Voice-Hints"
 )
 
 // Only the SDP exchange crosses the verified plugin action. The browser sends audio
 // and session events directly over the resulting WebRTC connection.
 func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, raw []byte) *pluginsdk.PluginActionResponse {
 	var offer struct {
-		SDP   string `json:"sdp"`
-		Model string `json:"model"`
+		SDP   string             `json:"sdp"`
+		Model string             `json:"model"`
+		Hints transcriptionHints `json:"hints"`
 	}
 	if json.Unmarshal(raw, &offer) != nil {
 		return voiceActionResponse(http.StatusBadRequest, "invalid-offer")
@@ -72,8 +74,11 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, raw []byte) *plu
 
 	var body io.Reader
 	var contentType string
+	hintsRejected := false
 	if model == liveDraftModel {
-		secret, failure := draftSessionSecret(ctx, &client, key)
+		var secret string
+		var failure *pluginsdk.PluginActionResponse
+		secret, hintsRejected, failure = draftSessionSecret(ctx, &client, key, offer.Hints.sanitize())
 		if failure != nil {
 			return failure
 		}
@@ -106,42 +111,59 @@ func (p *voicePlugin) handleCoordinatorSDP(ctx context.Context, raw []byte) *plu
 		return coordinatorSignalError(http.StatusBadGateway, "openai_unavailable",
 			"OpenAI returned an invalid SDP answer.")
 	}
-	return &pluginsdk.PluginActionResponse{
-		Status: http.StatusOK,
-		Headers: map[string]string{
-			"Content-Type":  sdpMediaType,
-			"Cache-Control": "no-store",
-		},
-		Body: answer,
+	headers := map[string]string{
+		"Content-Type":  sdpMediaType,
+		"Cache-Control": "no-store",
 	}
+	if hintsRejected {
+		headers[hintsHeader] = "rejected"
+	}
+	return &pluginsdk.PluginActionResponse{Status: http.StatusOK, Headers: headers, Body: answer}
 }
 
 // Transcription-only WebRTC sessions use a scoped client secret. Keep both
 // credentials on the server and return only the SDP answer to the browser.
-func draftSessionSecret(ctx context.Context, client *http.Client, key string) (string, *pluginsdk.PluginActionResponse) {
-	const session = `{"session":{"type":"transcription","audio":{"input":{"transcription":{"model":"` + liveDraftModel + `"},"turn_detection":null}}}}`
+func draftSessionSecret(ctx context.Context, client *http.Client, key string, hints transcriptionHints) (string, bool, *pluginsdk.PluginActionResponse) {
+	secret, status, failure := requestDraftSecret(ctx, client, key, hints)
+	if status == http.StatusBadRequest && !hints.empty() {
+		log.Printf("voice: live transcription hints rejected, retrying without them")
+		secret, _, failure = requestDraftSecret(ctx, client, key, transcriptionHints{})
+		return secret, failure == nil, failure
+	}
+	return secret, false, failure
+}
+
+func requestDraftSecret(ctx context.Context, client *http.Client, key string, hints transcriptionHints) (string, int, *pluginsdk.PluginActionResponse) {
+	transcription := struct {
+		Model string `json:"model"`
+		transcriptionHints
+	}{liveDraftModel, hints}
+	session, _ := json.Marshal(map[string]any{"session": map[string]any{
+		"type":  "transcription",
+		"audio": map[string]any{"input": map[string]any{"transcription": transcription, "turn_detection": nil}},
+	}})
 	unavailable := coordinatorSignalError(http.StatusBadGateway, "openai_unavailable", "Could not start live transcription.")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai.com/v1/realtime/client_secrets", strings.NewReader(session))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai.com/v1/realtime/client_secrets", bytes.NewReader(session))
 	if err != nil {
-		return "", unavailable
+		return "", 0, unavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", unavailable
+		return "", 0, unavailable
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", coordinatorUpstreamError(resp)
+		return "", resp.StatusCode, coordinatorUpstreamError(resp)
 	}
 	var result struct {
 		Value string `json:"value"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, maxSDPBytes)).Decode(&result) != nil || result.Value == "" {
-		return "", unavailable
+		return "", 0, unavailable
 	}
-	return result.Value, nil
+	return result.Value, resp.StatusCode, nil
 }
 
 func coordinatorUpstreamError(resp *http.Response) *pluginsdk.PluginActionResponse {
@@ -284,5 +306,8 @@ func (p *voicePlugin) provider(ctx context.Context, actor string, raw []byte) *p
 		return result
 	}
 	p.testedProviders.Store(id, digest)
+	if result.Headers[hintsHeader] != "" {
+		return voiceActionJSON(http.StatusOK, map[string]string{"status": "ready", "hints": "rejected"})
+	}
 	return voiceActionResponse(http.StatusOK, "ready")
 }

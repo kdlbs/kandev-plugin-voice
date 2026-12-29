@@ -41,10 +41,12 @@ it.each([
   expect(realtimeNano("gpt-realtime-2.1", sample)).toBe(full);
 });
 
-it("only saves opted-in, scoped usage once, with no voice content", async () => {
+it("waits for the saved choice, then saves scoped usage once, with no voice content", async () => {
   const host = installFakeHost();
   Object.assign(host.api, { supportsCostEstimates: true });
   const a = new VoiceCosts({ taskId: "a", sessionId: "s" });
+  a.clip("browser", 20);
+  await updateSettings({ trackCosts: false });
   a.clip("browser", 20);
   expect(host.fetchMock).not.toHaveBeenCalled();
   await updateSettings({ trackCosts: true });

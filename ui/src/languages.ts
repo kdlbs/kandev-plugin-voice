@@ -7,27 +7,40 @@
  * a tag missing here is one entry away.
  *
  * `label` is intentionally the language's own endonym: a Portuguese speaker
- * looking for their language scans for "Portugues", not "Portuguese".
+ * looking for their language scans for "Português", not "Portuguese".
  */
 export type LanguageOption = { value: string; label: string };
 
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
   { value: "en-US", label: "English (United States)" },
   { value: "en-GB", label: "English (United Kingdom)" },
-  { value: "pt-PT", label: "Portugues (Portugal)" },
-  { value: "pt-BR", label: "Portugues (Brasil)" },
-  { value: "es-ES", label: "Espanol (Espana)" },
-  { value: "es-419", label: "Espanol (Latinoamerica)" },
-  { value: "fr-FR", label: "Francais" },
+  { value: "pt-PT", label: "Português (Portugal)" },
+  { value: "pt-BR", label: "Português (Brasil)" },
+  { value: "es-ES", label: "Español (España)" },
+  { value: "es-419", label: "Español (Latinoamérica)" },
+  { value: "fr-FR", label: "Français" },
   { value: "de-DE", label: "Deutsch" },
   { value: "it-IT", label: "Italiano" },
   { value: "nl-NL", label: "Nederlands" },
   { value: "pl-PL", label: "Polski" },
-  { value: "ru-RU", label: "Russkiy" },
-  { value: "tr-TR", label: "Turkce" },
-  { value: "ja-JP", label: "Nihongo" },
-  { value: "ko-KR", label: "Hangugeo" },
-  { value: "zh-CN", label: "Zhongwen (Jianti)" },
-  { value: "hi-IN", label: "Hindi" },
-  { value: "ar-SA", label: "Arabiyya" },
+  { value: "ru-RU", label: "Русский" },
+  { value: "tr-TR", label: "Türkçe" },
+  { value: "ja-JP", label: "日本語" },
+  { value: "ko-KR", label: "한국어" },
+  { value: "zh-CN", label: "中文（简体）" },
+  { value: "hi-IN", label: "हिन्दी" },
+  { value: "ar-SA", label: "العربية" },
+];
+
+/**
+ * Cloud dictation hints take a language without a region, so Portugal and
+ * Brazil are one entry there.
+ */
+export const CLOUD_LANGUAGE_OPTIONS: LanguageOption[] = [
+  ...new Map(
+    LANGUAGE_OPTIONS.map(({ value, label }) => {
+      const code = value.slice(0, 2);
+      return [code, { value: code, label: label.replace(/\s*[（(].*$/, "") }];
+    }),
+  ).values(),
 ];
