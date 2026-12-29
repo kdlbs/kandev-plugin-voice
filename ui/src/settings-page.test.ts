@@ -51,6 +51,17 @@ it("keeps mode switches, task switching preferences, and toolbar layout independ
   const talk = screen.getByRole("region", { name: "Talk to agent" });
   expect(within(device).getByLabelText("Dictation engine")).toBeTruthy();
   fireEvent.click(within(cloud).getByLabelText("Enable Cloud dictation"));
+  const live = within(cloud).getByRole("button", { name: "Live" });
+  const recorded = within(cloud).getByRole("button", { name: "Recorded" });
+  expect(live.getAttribute("aria-pressed")).toBe("true");
+  expect(within(cloud).getByText("Words appear as you speak.")).toBeTruthy();
+  expect(within(cloud).queryByText("Speak, then stop to get your draft.")).toBeNull();
+  fireEvent.click(recorded);
+  expect(recorded.getAttribute("aria-pressed")).toBe("true");
+  expect(within(cloud).getByText("Speak, then stop to get your draft.")).toBeTruthy();
+  expect(within(cloud).queryByText("Words appear as you speak.")).toBeNull();
+  expect(saved()).toMatchObject({ cloudEngine: "recorded" });
+  fireEvent.click(live);
   fireEvent.click(within(cloud).getByLabelText("Keep listening when I switch tasks"));
   fireEvent.click(screen.getByRole("button", { name: "Combined menu" }));
   expect(saved()).toMatchObject({

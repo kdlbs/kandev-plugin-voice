@@ -594,6 +594,15 @@
   margin-block: 0.375rem;
 }
 
+.kv-cloud-choice {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.kv-cloud-mode-help {
+  margin-block: 0.375rem 0;
+}
+
 .kv-tool-list > div {
   padding-block: 0.625rem;
   display: grid;

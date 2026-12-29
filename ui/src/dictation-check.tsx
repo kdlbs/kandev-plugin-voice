@@ -41,10 +41,12 @@ export function DictationCheck({
   engine,
   settings,
   touch,
+  compact = false,
 }: {
   engine: ResolvedEngine;
   settings: VoiceSettings;
   touch?: boolean;
+  compact?: boolean;
 }) {
   const permission = usePermission();
   const [attempted, setAttempted] = useState(false);
@@ -147,23 +149,25 @@ export function DictationCheck({
   return (
     <div
       data-testid="dictation-check"
-      style={{ display: "grid", gap: 10, paddingBlock: 16, fontSize: 13, minWidth: 0 }}
+      style={{ display: "grid", gap: 10, paddingBlock: compact ? 12 : 16, fontSize: 13, minWidth: 0 }}
     >
       <div
         style={{
           display: "flex",
           alignItems: "center",
-          justifyContent: "space-between",
+          justifyContent: compact ? "flex-start" : "space-between",
           flexWrap: "wrap",
           gap: 10,
         }}
       >
-        <div>
-          <strong style={{ fontWeight: 500 }}>{name}</strong>
-          <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 3 }}>
-            {permissionLabel}
+        {!compact && (
+          <div>
+            <strong style={{ fontWeight: 500 }}>{name}</strong>
+            <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 3 }}>
+              {permissionLabel}
+            </div>
           </div>
-        </div>
+        )}
         <TestButton
           touch={touch}
           recording={recording}
@@ -192,8 +196,9 @@ export function DictationCheck({
               ? t("testCancel")
               : attempted
                 ? t("testAgain")
-                : t("testDictation")}
+                : t(compact ? "modeTestTranscription" : "testDictation")}
         </TestButton>
+        {compact && (attempted || blocked) && <span className="kv-help">{permissionLabel}</span>}
       </div>
       {recording && level !== undefined && (
         <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
@@ -217,20 +222,22 @@ export function DictationCheck({
           </div>
         </div>
       )}
-      <div
-        role="status"
-        aria-live="polite"
-        style={{
-          fontSize: 13,
-          lineHeight: 1.5,
-          color: failed ? "var(--destructive)" : "var(--muted-foreground)",
-        }}
-      >
-        {message()}
-        {text && !busy && !blocked && (
-          <p style={{ marginTop: 6, color: "var(--foreground)", overflowWrap: "anywhere" }}>{text}</p>
-        )}
-      </div>
+      {(!compact || attempted || blocked) && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            fontSize: 13,
+            lineHeight: 1.5,
+            color: failed ? "var(--destructive)" : "var(--muted-foreground)",
+          }}
+        >
+          {message()}
+          {text && !busy && !blocked && (
+            <p style={{ marginTop: 6, color: "var(--foreground)", overflowWrap: "anywhere" }}>{text}</p>
+          )}
+        </div>
+      )}
       {attempted && (
         <details style={{ fontSize: 12, color: "var(--muted-foreground)", overflowWrap: "anywhere" }}>
           <summary style={{ cursor: "pointer", minHeight: touch ? 44 : 24 }}>{t("testDetails")}</summary>

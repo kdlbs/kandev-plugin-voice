@@ -14,7 +14,7 @@ type ConnectionCallbacks = {
 };
 
 const { start, setMuted, enableMicrophone } = vi.hoisted(() => ({
-  start: vi.fn<(callbacks: ConnectionCallbacks) => void>(),
+  start: vi.fn<(callbacks: ConnectionCallbacks) => string | undefined>(),
   setMuted: vi.fn<(muted: boolean) => void>(),
   enableMicrophone: vi.fn(),
 }));
@@ -22,7 +22,7 @@ const { start, setMuted, enableMicrophone } = vi.hoisted(() => ({
 vi.mock("./coordinator-connection", () => ({
   CoordinatorVoiceConnection: class {
     constructor(_audio: unknown, readonly callbacks: ConnectionCallbacks) {}
-    start() { start(this.callbacks); this.callbacks.onState("listening"); }
+    start() { this.callbacks.onState(start(this.callbacks) ?? "listening"); }
     stop() { this.callbacks.onState("idle"); }
     setMuted(muted: boolean) { setMuted(muted); }
     enableMicrophone() { enableMicrophone(); }
@@ -309,6 +309,72 @@ it("puts the live draft label inside the one button that stops transcription", (
     expect(screen.getAllByRole("button")).toHaveLength(1);
     fireEvent.click(within(stop).getByText("Live draft"));
     expect(screen.getByRole("button", { name: "Cloud dictation" })).toBeTruthy();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps live draft handoff in the toolbar and shows prompts that need attention", async () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  let tasks = { activeTaskId: "a", activeSessionId: "1" };
+  const listeners = new Set<() => void>();
+  host.store = {
+    getState: () => ({ tasks }),
+    subscribe(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+  };
+  const launcher = (taskId: string, sessionId: string) => createElement(CoordinatorVoiceAction, {
+    key: taskId, scope: { taskId, sessionId }, coordinator: { ask: vi.fn() }, mode: "cloud",
+    followTasks: true, disabled: false, touch: false, voice: "marin", showActiveLabel: true,
+    draft: {
+      insertText: () => ({ status: "inserted" as const }),
+      focus: () => ({ status: "focused" as const }),
+      submit: async () => ({ status: "submitted" as const }),
+    },
+  });
+  const switchTask = async (taskId: string, sessionId: string) => {
+    await act(async () => {
+      tasks = { activeTaskId: taskId, activeSessionId: sessionId };
+      [...listeners].forEach(cb => cb());
+      view.rerender(launcher(taskId, sessionId));
+    });
+  };
+  const view = render(launcher("a", "1"));
+  try {
+    fireEvent.click(screen.getByTestId("voice-plugin-cloud-live"));
+    const first = start.mock.lastCall?.[0];
+    act(() => first?.onState("signaling"));
+    expect(screen.getByTestId("voice-plugin-panel")).toBeTruthy();
+    act(() => first?.onState("listening"));
+
+    start.mockReturnValueOnce("checking-access");
+    await switchTask("b", "2");
+    const second = start.mock.lastCall?.[0];
+    const control = screen.getByTestId("voice-plugin-cloud-live");
+    expect(control.textContent).toBe("Reconnecting…");
+    expect(screen.queryByTestId("voice-plugin-panel")).toBeNull();
+
+    act(() => second?.onState("awaiting-microphone"));
+    expect(screen.getByRole("button", { name: "Enable microphone" })).toBeTruthy();
+    act(() => second?.onState("signaling"));
+    expect(screen.queryByTestId("voice-plugin-panel")).toBeNull();
+    act(() => second?.onState("listening"));
+    expect(control.textContent).toBe("Live draft");
+    expect(screen.queryByTestId("voice-plugin-panel")).toBeNull();
+
+    start.mockReturnValueOnce("signaling");
+    await switchTask("c", "3");
+    const third = start.mock.lastCall?.[0];
+    act(() => {
+      third?.onState("idle");
+      third?.onError("Could not reconnect");
+    });
+    expect(screen.getByRole("alert").textContent).toBe("Could not reconnect");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   } finally {
     view.unmount();
     vi.unstubAllGlobals();
