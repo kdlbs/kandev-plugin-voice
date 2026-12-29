@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0] - 2026-12-29
+
+### Changed
+
+- chore(deps): refresh UI dependencies and clear dependabot alerts (#17) (dffd3fb)
+
+
 ## [0.9.0] - 2026-12-29
 
 ### Changed
