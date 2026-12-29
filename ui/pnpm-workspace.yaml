@@ -9,3 +9,6 @@ allowBuilds:
 # browser build never loads them, so their build scripts stay off.
 onlyBuiltDependencies:
   - esbuild
+overrides:
+  vite: 8.4.6
+  source-map-js: ^1.3.0
