@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0] - 2026-12-29
+
+### Changed
+
+- feat: keep dictation ready, switch tasks without losing speech (#18) (d21b56d)
+
+
 ## [0.10.0] - 2026-12-29
 
 ### Changed
