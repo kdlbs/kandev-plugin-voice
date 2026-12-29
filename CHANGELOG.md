@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0] - 2026-12-29
+
+### Changed
+
+- fix: simplify cloud dictation and quiet task handoff (#16) (7614e0a)
+
+
 ## [0.8.0] - 2026-12-28
 
 ### Changed
