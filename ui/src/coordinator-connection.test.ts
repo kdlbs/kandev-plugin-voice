@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CoordinatorVoiceConnection } from "./coordinator-connection";
+import { closeWarmLink } from "./warm-link";
 import { clearHost, type NativeVoiceActions } from "./host";
 import { resetSettingsStore, updateSettings } from "./settings";
 import { installFakeHost } from "./test-host";
@@ -57,6 +58,8 @@ function makeConnection(
     onError: vi.fn(),
     onState: vi.fn(),
     onCaption: vi.fn(),
+    onMicrophone: vi.fn(),
+    onFinished: vi.fn(),
   };
   const audio = document.createElement("audio");
   const pause = vi.spyOn(audio, "pause").mockImplementation(() => {});
@@ -83,6 +86,7 @@ describe("OpenAI Realtime WebRTC connection", () => {
   });
 
   afterEach(() => {
+    closeWarmLink();
     resetSettingsStore();
     clearHost();
     vi.unstubAllGlobals();
@@ -176,6 +180,144 @@ describe("OpenAI Realtime WebRTC connection", () => {
     }
   });
 
+  function draftComposer() {
+    return {
+      insertText: vi.fn((_text: string) => ({ status: "inserted" as const })),
+      submit: vi.fn(async () => ({ status: "submitted" as const })),
+      focus: vi.fn(),
+    };
+  }
+  const transcription = (type: string, item_id: string, rest: object) => peer.client.receive({
+    type: `conversation.item.input_audio_transcription.${type}`, item_id, ...rest,
+  });
+  const committed = (item_id: string) => peer.client.receive({ type: "input_audio_buffer.committed", item_id });
+
+  it("inserts the last word before it finishes dictation", async () => {
+    vi.useFakeTimers();
+    const composer = draftComposer();
+    const { connection, callbacks } = makeConnection({}, undefined, composer);
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(callbacks.onMicrophone).toHaveBeenLastCalledWith(true);
+      transcription("delta", "a", { delta: "Check the QA" });
+      expect(composer.insertText).toHaveBeenCalledExactlyOnceWith("Check the");
+
+      connection.finish();
+      expect(callbacks.onMicrophone).toHaveBeenLastCalledWith(false);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("finishing");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(peer.client.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "input_audio_buffer.commit" }));
+      expect(callbacks.onFinished).not.toHaveBeenCalled();
+      committed("a");
+      transcription("completed", "a", { transcript: "Check the QA" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(composer.insertText).toHaveBeenLastCalledWith("QA");
+      expect(callbacks.onFinished).toHaveBeenCalledExactlyOnceWith({ unsent: true, byCommand: false });
+      expect(callbacks.onState).toHaveBeenLastCalledWith("idle");
+      expect(track.stop).toHaveBeenCalled();
+    } finally {
+      connection.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps streamed text when the final transcript never arrives", async () => {
+    vi.useFakeTimers();
+    const composer = draftComposer();
+    const { connection, callbacks } = makeConnection({}, undefined, composer);
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      await vi.advanceTimersByTimeAsync(0);
+      transcription("delta", "a", { delta: "Open the PR" });
+      connection.finish();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(composer.insertText).toHaveBeenLastCalledWith("PR");
+      expect(callbacks.onFinished).toHaveBeenCalledOnce();
+      expect(callbacks.onError).not.toHaveBeenCalled();
+    } finally {
+      connection.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats a refused empty commit as the end, not an error", async () => {
+    vi.useFakeTimers();
+    const { connection, callbacks } = makeConnection({}, undefined, draftComposer());
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      await vi.advanceTimersByTimeAsync(0);
+      connection.finish();
+      await vi.advanceTimersByTimeAsync(500);
+      peer.client.receive({ type: "error" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(callbacks.onFinished).toHaveBeenCalledExactlyOnceWith({ unsent: false, byCommand: false });
+      expect(callbacks.onError).not.toHaveBeenCalled();
+    } finally {
+      connection.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("continues the same connection when the user talks again while it finishes", async () => {
+    vi.useFakeTimers();
+    const { connection, callbacks } = makeConnection({}, undefined, draftComposer());
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      await vi.advanceTimersByTimeAsync(0);
+      connection.finish();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(connection.resume()).toBe(true);
+      expect(callbacks.onState).toHaveBeenLastCalledWith("listening");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(callbacks.onFinished).not.toHaveBeenCalled();
+      expect(track.enabled).toBe(true);
+    } finally {
+      connection.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops on a spoken command and does not type it", async () => {
+    vi.useFakeTimers();
+    const composer = draftComposer();
+    const { connection, callbacks } = makeConnection({}, undefined, composer);
+    try {
+      await connection.start();
+      peer.connect();
+      peer.client.receive({ type: "session.created" });
+      await vi.advanceTimersByTimeAsync(0);
+      transcription("delta", "a", { delta: "Can dev stop listening" });
+      await vi.advanceTimersByTimeAsync(1100);
+      committed("a");
+      transcription("completed", "a", { transcript: "Can dev stop listening." });
+      expect(callbacks.onState).toHaveBeenLastCalledWith("finishing");
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(composer.insertText).not.toHaveBeenCalled();
+      expect(callbacks.onFinished).toHaveBeenCalledExactlyOnceWith({ unsent: false, byCommand: true });
+    } finally {
+      connection.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends languages, vocabulary and speed for dictation only", async () => {
+    await updateSettings({ cloudLanguages: ["en", "pt"], vocabulary: ["QA"], liveSpeed: "accurate" });
+    const { connection } = makeConnection({}, undefined, draftComposer());
+    await connection.start();
+    const body = JSON.parse(fakeHost.fetchMock.mock.lastCall?.[1].body).body;
+    expect(body.hints).toMatchObject({ languages: ["en", "pt"], keywords: ["QA"], delay: expect.any(String) });
+    connection.stop();
+  });
+
   it("does not prompt for the microphone or reach Realtime after denied access", async () => {
     const checkAvailable = vi.fn(async () => false);
     const { connection, callbacks } = makeConnection({ checkAvailable });
@@ -252,8 +394,7 @@ describe("OpenAI Realtime WebRTC connection", () => {
     await starting;
     expect(track.stop).toHaveBeenCalledOnce();
     expect(fakeHost.fetchMock).not.toHaveBeenCalled();
-    expect(peer.client.close).toHaveBeenCalledOnce();
-    expect(peer.close).toHaveBeenCalledOnce();
+    expect(peer.createOffer).not.toHaveBeenCalled();
     expect(pause).toHaveBeenCalledOnce();
   });
 
@@ -550,7 +691,7 @@ describe("OpenAI Realtime WebRTC connection", () => {
   it.each([["5m", 300_000], ["30m", 1_800_000], ["never", 3_600_000]] as const)(
     "applies the personal %s idle timeout after unmuting",
     async (idleTimeout, duration) => {
-      await updateSettings({ idleTimeout });
+      await updateSettings({ agentIdleTimeout: idleTimeout });
       vi.useFakeTimers();
       const { connection, callbacks } = makeConnection();
       try {
@@ -642,7 +783,7 @@ describe("OpenAI Realtime WebRTC connection", () => {
     expect(peer.replaceTrack).not.toHaveBeenCalled();
     peer.client.receive({ type: "session.updated" });
     await vi.waitFor(() => expect(peer.replaceTrack).toHaveBeenCalledExactlyOnceWith(track));
-    expect(callbacks.onState).toHaveBeenLastCalledWith("listening");
+    await vi.waitFor(() => expect(callbacks.onState).toHaveBeenLastCalledWith("listening"));
     connection.stop();
     expect(peer.client.close).toHaveBeenCalledOnce();
   });

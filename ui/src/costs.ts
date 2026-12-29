@@ -1,6 +1,6 @@
 import { t } from "./strings";
 import { host } from "./host";
-import { DRAFT_MODEL, getSettings } from "./settings";
+import { DRAFT_MODEL, getSettings, isLoaded } from "./settings";
 
 type Scope = { taskId?: string; sessionId?: string };
 type Tokens = { audio_tokens?: number; text_tokens?: number; image_tokens?: number };
@@ -55,8 +55,14 @@ export function realtimeNano(model: string, usage?: Usage) {
 
 export function clipNano(model: string, ms: number) {
   if (model === "browser" || model === "local-whisper") return 0;
-  const minute = model === DRAFT_MODEL ? 17_000_000 : model === "whisper-1" ? 6_000_000 : null;
+  const minutes: Record<string, number> = { [DRAFT_MODEL]: 17_000_000, "gpt-transcribe": 4_500_000, "whisper-1": 6_000_000 };
+  const minute = minutes[model] ?? null;
   return minute === null ? null : Math.round((ms * minute) / 60000);
+}
+
+// Tracking is on by default, so wait for the saved choice before recording.
+function tracking() {
+  return isLoaded() && getSettings().trackCosts && !!host().api.supportsCostEstimates;
 }
 
 let warned = false;
@@ -95,10 +101,15 @@ export class VoiceCosts {
   ) {}
 
   private record(model: string, durationMs: number, nanoUsd: number | null, eventId?: string) {
-    if (!getSettings().trackCosts || !host().api.supportsCostEstimates) return;
+    if (!tracking()) return;
     const id = eventId ?? crypto.randomUUID();
     const saved = save({ ...this.scope, id, model, durationMs, nanoUsd });
     if (this.creating) this.pending.push(saved.then((ok) => (ok ? id : undefined)));
+  }
+
+  /** Continues on another task. What was used so far stays where it was. */
+  forScope(scope: Scope) {
+    return new VoiceCosts(scope, false, this.model);
   }
 
   created(taskId: string) {
@@ -126,7 +137,7 @@ export class VoiceCosts {
   }
 
   streaming(enabled: boolean) {
-    if (enabled && (!getSettings().trackCosts || !host().api.supportsCostEstimates)) return;
+    if (enabled && !tracking()) return;
     if (enabled === (this.started !== undefined)) return;
     if (enabled) {
       this.started = performance.now();

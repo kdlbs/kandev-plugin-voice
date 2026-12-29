@@ -6,16 +6,53 @@ Voice Mode adds three independent controls to Kandev. Open **Settings → Plugin
 - **Cloud dictation** can stream an editable draft with GPT-Live-Transcribe or transcribe a recording through the configured server. Live transcription requires an existing task or Quick Chat session. Device dictation and recorded cloud dictation also work in supported creation forms.
 - **Talk to agent** forwards voice requests to the selected task agent. Open **Available voice tools** in its settings card for the functions that the voice model can call.
 
-Press the microphone once to start dictating. With the default toggle mode
-and **Send after dictation** off, finished phrases appear at the caret.
-Pause as long as you like. Say **“Kandev, send”** or **“Kandev, envia”**
-as a separate phrase to submit the current draft. In Create Task this invokes
-the form’s normal submit action. Press the microphone again to stop listening.
+Press the microphone once to start dictating. Finished phrases appear at the
+caret. Pause as long as you like, and press the microphone again to stop.
 
-With **Keep listening when I switch tasks** enabled, the microphone follows the active task or Create Task dialog. Wait for
-the text to appear before switching. Switching drops an unfinished phrase
-to keep it out of the next draft. Hiding the tab stops listening. Hold mode
-and automatic submission keep their original one-recording behavior.
+### Shortcuts
+
+| Mode | Default shortcut |
+| --- | --- |
+| Device dictation | `Cmd/Ctrl+Shift+M` |
+| Cloud dictation | `Cmd/Ctrl+Shift+D` |
+| Talk to agent | `Cmd/Ctrl+Shift+L` |
+
+Change a shortcut in its mode’s settings card. On older Kandev hosts the card
+links to the place to change it. Choose **Toggle** to press once to start and again to stop, or **Hold to
+talk** to talk while you press and finish on release. If Device dictation is
+off, its shortcut starts Cloud dictation. When you hold the shortcut for Talk
+to agent, the call stays connected between presses.
+
+You can start talking as soon as you hear the start sound. Live cloud dictation
+keeps what you say while it connects, and inserts your last words after you
+stop. **Send on release** (**Send when I stop** in toggle mode) also sends the
+message. It is off by default.
+
+### Words and commands
+
+- Say **“Kandev, send”** or **“Kandev, envia”** as a separate phrase to submit
+  the current draft. In Create Task this invokes the form’s normal submit action.
+  “Can dev send”, a common transcription of the same words, also works.
+- Add your own **Send phrase** of at least two words.
+- Say **“Kandev, stop listening”** to turn off the microphone.
+- On Kandev hosts that let plugins edit the draft, say **“Kandev, new line”**,
+  **“Kandev, undo”** to take back the last phrase, or **“Kandev, clear”** to
+  empty the draft. **“Kandev, undo”** also brings a cleared draft back. Undo
+  never touches what you typed yourself.
+- Add names and acronyms to **Vocabulary** so cloud dictation expects them.
+- Under Cloud dictation, choose the **Languages** you speak or leave the list
+  empty to detect them. **Speed and accuracy** applies to live dictation.
+
+Vocabulary and languages go to OpenAI with each cloud dictation. The plugin
+does not send them to a custom transcription URL.
+
+With **Keep listening when I switch tasks** enabled, the microphone follows the active task or Create Task dialog without turning off. You can switch in the
+middle of a sentence: what you said before the switch belongs to the task you
+left, and the rest goes to the new one. If the old draft is no longer on screen,
+its last words appear when you open that task again in the same tab. Browser
+speech restarts at the switch and can miss a moment. Hiding the tab stops
+listening. In Device and recorded dictation, hold mode and automatic submission
+stay in one task.
 
 ![The composer while recording, the dictation button tinted and pulsing](docs/media/recording.png)
 
@@ -23,7 +60,7 @@ and automatic submission keep their original one-recording behavior.
 
 This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the launcher, call panel, captions, microphone mute, model selection, and Realtime connection.
 
-1. As an administrator, open **Settings → Plugins → Voice Mode → Talk to agent → OpenAI setup**.
+1. As an administrator, open **Settings → Plugins → Voice Mode → OpenAI connection → OpenAI API key**.
    [Create an OpenAI API key](https://platform.openai.com/api-keys), paste it into
    **OpenAI API key** and save. Older Kandev hosts keep the form in **Installation settings**.
    Choose your conversation model and voice, then select **Test connection**. This checks OpenAI Realtime signaling without recording audio. Each administrator needs a successful test for the selected model before the call button appears. Retest after a plugin restart.
@@ -35,7 +72,9 @@ For an editable prompt, enable **Cloud dictation**, choose **Live**, and select 
 
 Turn off **Spoken replies** under **Talk to agent** to keep using the microphone and read agent replies in chat. Short conversational answers appear in the call panel. The setting applies to your next connection. Live instructions can still go directly to the agent. Use dictation for draft review before sending.
 
-With that mode’s **Keep listening when I switch tasks** enabled, switching tasks closes the old connection and the plugin tries to reconnect to the selected task chat for up to five seconds. Wait for **Listening** before speaking again. Microphone mute carries over. Unfinished speech is discarded, and submitted work and replies stay in the original task. Quick Chat does not follow task changes.
+With that mode’s **Keep listening when I switch tasks** enabled, live dictation and calls stay connected when you switch tasks. Live dictation buffers your speech during the switch. A call checks that you can use the next task and deletes the previous conversation from the voice model first, so wait for **Listening** before speaking again. If OpenAI does not confirm, the plugin opens a new connection. Microphone mute carries over. In a call, unfinished speech is discarded, and submitted work and replies stay in the original task.
+
+By default, live dictation also stays connected for ten minutes after you stop, so the next press starts at once. The microphone is off and no audio is sent in that time. OpenAI documents streaming transcription as billed by audio duration, but does not say explicitly how it treats an idle connection. Turn this off with **Keep connection ready** under **Cloud dictation**, or choose 1, 5, 10 or 30 minutes. Quick Chat does not follow task changes.
 
 The browser streams microphone audio directly to OpenAI. When a request needs native work, the plugin sends the request through Kandev and returns the final response to the voice model. Voice calls can incur charges for both Realtime and the selected agent. See [stock-core integration findings](docs/stock-core/README.md) for limitations and the proposed host changes.
 
@@ -71,7 +110,7 @@ leaving a dead button.
    browser engines still work and no audio ever reaches your server.
 3. Each user picks their language, recording style and auto-send under
    Settings → Plugins → Voice Mode. Those preferences are per-user, not shared.
-   Open **Recording and shortcuts** for hold mode, auto-send and the shortcut.
+   Open a mode’s card for its shortcut, hold to talk and automatic sending.
 
 Kandev stores the installation keys in its encrypted vault. Plugin credentials
 are private to the plugin and do not appear in Global Secrets. Kandev masks
@@ -88,7 +127,7 @@ Only use an endpoint you trust. Browser speech and in-browser Whisper need no ke
 
 ![Sample transcript in the mobile dictation test](docs/media/dictation-test-mobile.png)
 
-Choose a language under **Language, recording, shortcuts and silence timeout** and an engine under **Device dictation**. Automatic shows the engine it
+Open **Device dictation** and choose a language and an engine. Automatic shows the engine it
 will test. To check a specific local model, select **In-browser Whisper** and
 choose Tiny, Base or Small. Select **Test dictation**, allow the microphone
 and say a short phrase. Select **Stop & check** or wait ten seconds. Compare
@@ -101,10 +140,9 @@ unreachable. Whisper runs on-device after its initial model download.
 **Talk to agent** contains the Realtime model,
 voice and connection test.
 
-The dictation shortcut defaults to `Cmd/Ctrl+Shift+M` and is rebindable under
-**Settings → Plugins → Voice Mode → Keyboard shortcuts**. It is one of the
-few plugin bindings that fires while a composer has focus (manifest
-`allow_in_editor`), because dictating into the field you are typing in is the
+The shortcuts are rebindable in each mode’s card under **Settings → Plugins →
+Voice Mode**. They are among the few plugin bindings that fire while a
+composer has focus (manifest `allow_in_editor`), because dictating into the field you are typing in is the
 entire point.
 
 ### On a phone
@@ -288,7 +326,8 @@ MIT. See [LICENSE](LICENSE).
 ### Personal usage and costs
 
 On hosts with the cost estimates API, open **Usage and costs** in Voice Mode settings
-and enable **Track my voice usage**. This defaults to off. Today, Last 7 days,
+to see your estimates. **Track my voice usage** is on by default. If you saved Voice Mode
+settings in an earlier version, your saved choice stays, which is off unless you turned it on. Today, Last 7 days,
 This month, and All time use UTC. Clear history removes your estimates across tasks.
 Disabling tracking stops new entries and keeps history.
 
@@ -299,7 +338,11 @@ forms stay personal. Successful task creation associates its charges with the ta
 Each connection or recording keeps its original task and session when you switch.
 
 The estimates use OpenAI list prices at capture time. Live transcription uses elapsed
-unmuted streaming time, recorded Whisper uses clip duration, and Realtime uses response
+unmuted streaming time, recorded dictation uses clip duration, and Realtime uses response
 token counts including cached input. Interruptions, late responses, network failures,
 provider discounts and rounding can change the final bill. Unknown rates are unpriced.
 No OpenAI organization reporting key is needed.
+
+Recorded cloud dictation uses `gpt-transcribe`. OpenAI retires `whisper-1` on
+26 February 2027. Voice Mode settings show a notice if **Server dictation model**
+is still set to it.

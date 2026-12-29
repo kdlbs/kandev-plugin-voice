@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -34,8 +35,11 @@ func (e *UpstreamError) Error() string {
 
 const (
 	defaultEndpoint = "https://api.openai.com/v1/audio/transcriptions"
-	defaultModel    = "whisper-1"
-	requestTimeout  = 120 * time.Second
+	defaultModel    = "gpt-transcribe"
+	// OpenAI shuts whisper-1 down on 2027-02-26. It stays the fallback for
+	// custom endpoints, where the name is the usual compatibility default.
+	legacyModel    = "whisper-1"
+	requestTimeout = 120 * time.Second
 )
 
 // Transcriber relays recorded audio to an OpenAI-compatible transcription
@@ -46,6 +50,7 @@ type Transcriber struct {
 	endpoint string
 	model    string
 	client   *http.Client
+	hints    transcriptionHints
 }
 
 // NewTranscriber builds a Transcriber. Empty endpoint and model fall back to
@@ -62,6 +67,9 @@ func NewTranscriber(apiKey, endpoint, model string, client *http.Client) *Transc
 	}
 	if t.model == "" {
 		t.model = defaultModel
+		if t.endpoint != defaultEndpoint {
+			t.model = legacyModel
+		}
 	}
 	if t.client == nil {
 		t.client = &http.Client{Timeout: requestTimeout}
@@ -85,7 +93,44 @@ func (t *Transcriber) Transcribe(ctx context.Context, audio []byte, mimeType, fi
 		return "", errors.New("audio payload is empty")
 	}
 
-	body, contentType, err := buildMultipart(audio, mimeType, filename, t.model)
+	fields := t.hintFields()
+	text, err := t.post(ctx, audio, mimeType, filename, fields)
+	var upstream *UpstreamError
+	if len(fields) > 0 && errors.As(err, &upstream) && upstream.StatusCode == http.StatusBadRequest {
+		log.Printf("voice: transcription hints rejected, retrying without them")
+		return t.post(ctx, audio, mimeType, filename, nil)
+	}
+	return text, err
+}
+
+// hintFields names each hint the way the selected model expects it. Custom
+// endpoints get none, because their accepted fields are unknown.
+func (t *Transcriber) hintFields() [][2]string {
+	if t.endpoint != defaultEndpoint {
+		return nil
+	}
+	var fields [][2]string
+	if t.model == defaultModel {
+		for _, language := range t.hints.Languages {
+			fields = append(fields, [2]string{"languages[]", language})
+		}
+		for _, keyword := range t.hints.Keywords {
+			fields = append(fields, [2]string{"keywords[]", keyword})
+		}
+		return fields
+	}
+	// Older models take one language and use the prompt for spelling.
+	if len(t.hints.Languages) == 1 {
+		fields = append(fields, [2]string{"language", t.hints.Languages[0]})
+	}
+	if len(t.hints.Keywords) > 0 {
+		fields = append(fields, [2]string{"prompt", strings.Join(t.hints.Keywords, ", ")})
+	}
+	return fields
+}
+
+func (t *Transcriber) post(ctx context.Context, audio []byte, mimeType, filename string, fields [][2]string) (string, error) {
+	body, contentType, err := buildMultipart(audio, mimeType, filename, t.model, fields)
 	if err != nil {
 		return "", fmt.Errorf("build multipart body: %w", err)
 	}
@@ -119,8 +164,8 @@ func (t *Transcriber) Transcribe(ctx context.Context, audio []byte, mimeType, fi
 }
 
 // buildMultipart assembles the multipart/form-data body the endpoint expects:
-// `file`, `model`, and `response_format=json`.
-func buildMultipart(audio []byte, mimeType, filename, model string) (io.Reader, string, error) {
+// `file`, `model`, `response_format=json`, and any model-specific hints.
+func buildMultipart(audio []byte, mimeType, filename, model string, fields [][2]string) (io.Reader, string, error) {
 	buf := &bytes.Buffer{}
 	w := multipart.NewWriter(buf)
 
@@ -145,6 +190,11 @@ func buildMultipart(audio []byte, mimeType, filename, model string) (io.Reader, 
 	}
 	if err := w.WriteField("response_format", "json"); err != nil {
 		return nil, "", err
+	}
+	for _, field := range fields {
+		if err := w.WriteField(field[0], field[1]); err != nil {
+			return nil, "", err
+		}
 	}
 	if err := w.Close(); err != nil {
 		return nil, "", err

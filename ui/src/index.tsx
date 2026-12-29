@@ -7,9 +7,14 @@
 import { PLUGIN_ID, setHost, clearHost, type PluginHostApi, type PluginRegistry } from "./host";
 import { VoiceComposerAction } from "./composer-action";
 import { VoiceSettingsPage } from "./settings-page";
-import { toggleFocusedAction, resetActions } from "./active-action";
-import { loadSettings, resetSettingsStore, startSettingsSync } from "./settings";
+import { resetActions } from "./active-action";
+import { pressShortcut, resetShortcuts, SHORTCUTS } from "./shortcuts";
+import { resetSounds } from "./sounds";
+import { loadSettings, resetSettingsStore, startSettingsSync, type VoiceMode } from "./settings";
 import { resetRelayProbe } from "./use-dictation";
+import { resetHeldText } from "./held-text";
+import { closeWarmLink } from "./warm-link";
+import { resetProvider } from "./provider";
 import { cancelHandoff } from "./live-task";
 import { stopActiveVoiceSession } from "./voice-session";
 
@@ -23,9 +28,6 @@ const COMPOSER_SLOTS = [
   "task-create-input-actions",
   "new-session-input-actions",
 ] as const;
-
-/** Must match the `ui.keybindings[].id` in manifest.yaml. */
-const TOGGLE_KEYBINDING_ID = "toggle-dictation";
 
 export const plugin = {
   initialize(registry: PluginRegistry, host: PluginHostApi): void {
@@ -44,11 +46,13 @@ export const plugin = {
       hostUsesPersonalSettings ? "plugin-personal-settings" : "plugin-settings",
       VoiceSettingsPage,
     );
-    registry.registerKeybinding(TOGGLE_KEYBINDING_ID, (event) => {
-      // Only claim the keypress when a composer actually took it. Returning
-      // without acting lets whatever else is bound to the combo run.
-      if (toggleFocusedAction()) event.preventDefault();
-    });
+    for (const mode of Object.keys(SHORTCUTS) as VoiceMode[]) {
+      registry.registerKeybinding(SHORTCUTS[mode].id, (event) => {
+        // Only claim the keypress when a composer actually took it. Returning
+        // without acting lets whatever else is bound to the combo run.
+        if (pressShortcut(mode, event)) event.preventDefault();
+      });
+    }
 
     // Warm the cache and follow other tabs. Both are best-effort: a failure
     // leaves the defaults in place rather than hiding the button.
@@ -60,9 +64,14 @@ export const plugin = {
     // kandev revokes the registrations itself; this clears the module state
     // those registrations closed over, so a disable/enable cycle in the same
     // tab starts clean rather than replaying a stale host or settings cache.
+    resetShortcuts();
     resetActions();
     cancelHandoff();
     stopActiveVoiceSession();
+    closeWarmLink();
+    resetHeldText();
+    resetProvider();
+    resetSounds();
     resetSettingsStore();
     resetRelayProbe();
     clearHost();

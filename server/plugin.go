@@ -60,7 +60,8 @@ func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookR
 			return &pluginsdk.WebhookResponse{
 				Status:  http.StatusOK,
 				Headers: map[string]string{"Content-Type": "application/json"},
-				Body:    []byte(fmt.Sprintf(`{"configured":%t}`, transcriber.Configured())),
+				Body: []byte(fmt.Sprintf(`{"configured":%t,"retiring":%t}`, transcriber.Configured(),
+					transcriber.endpoint == defaultEndpoint && transcriber.model == legacyModel)),
 			}, nil
 		}
 	}
@@ -68,7 +69,7 @@ func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookR
 		return jsonError(http.StatusServiceUnavailable, "voice transcription is not configured"), nil
 	}
 
-	audio, mimeType, filename, err := parseAudioUpload(req)
+	audio, mimeType, filename, hints, err := parseAudioUpload(req)
 	if err != nil {
 		if errors.Is(err, errAudioTooLarge) {
 			return jsonError(http.StatusRequestEntityTooLarge, "audio payload too large"), nil
@@ -76,6 +77,7 @@ func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookR
 		return jsonError(http.StatusBadRequest, err.Error()), nil
 	}
 
+	transcriber.hints = hints
 	text, err := transcriber.Transcribe(ctx, audio, mimeType, filename)
 	if err != nil {
 		return transcribeErrorResponse(err), nil
@@ -86,8 +88,8 @@ func (p *voicePlugin) HandleWebhook(ctx context.Context, req *pluginsdk.WebhookR
 	log.Printf("voice: transcribed %d bytes into %d characters", len(audio), len(text))
 
 	result := map[string]string{"text": text}
-	if transcriber.endpoint == defaultEndpoint && transcriber.model == defaultModel {
-		result["billingModel"] = defaultModel
+	if transcriber.endpoint == defaultEndpoint && (transcriber.model == defaultModel || transcriber.model == legacyModel) {
+		result["billingModel"] = transcriber.model
 	}
 	body, err := json.Marshal(result)
 	if err != nil {
@@ -159,21 +161,21 @@ var errAudioTooLarge = errors.New("audio payload too large")
 // parseAudioUpload pulls the `audio` part out of the multipart body kandev
 // relayed verbatim. kandev hands the plugin the raw bytes plus the original
 // headers, so the boundary comes from Content-Type.
-func parseAudioUpload(req *pluginsdk.WebhookRequest) (audio []byte, mimeType, filename string, err error) {
+func parseAudioUpload(req *pluginsdk.WebhookRequest) (audio []byte, mimeType, filename string, hints transcriptionHints, err error) {
 	contentType := headerValue(req.Headers, "Content-Type")
 	if contentType == "" {
-		return nil, "", "", errors.New("missing Content-Type")
+		return nil, "", "", hints, errors.New("missing Content-Type")
 	}
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
-		return nil, "", "", errors.New("expected a multipart/form-data body")
+		return nil, "", "", hints, errors.New("expected a multipart/form-data body")
 	}
 	boundary := params["boundary"]
 	if boundary == "" {
-		return nil, "", "", errors.New("multipart body has no boundary")
+		return nil, "", "", hints, errors.New("multipart body has no boundary")
 	}
 	if len(req.Body) > maxAudioBytes {
-		return nil, "", "", errAudioTooLarge
+		return nil, "", "", hints, errAudioTooLarge
 	}
 
 	reader := multipart.NewReader(strings.NewReader(string(req.Body)), boundary)
@@ -183,9 +185,27 @@ func parseAudioUpload(req *pluginsdk.WebhookRequest) (audio []byte, mimeType, fi
 			break
 		}
 		if err != nil {
-			return nil, "", "", errors.New("malformed multipart body")
+			return nil, "", "", hints, errors.New("malformed multipart body")
 		}
-		if part.FormName() != audioFormField {
+		switch part.FormName() {
+		case "languages", "keywords":
+			value, readErr := io.ReadAll(io.LimitReader(part, 1<<10))
+			_ = part.Close()
+			if readErr != nil {
+				return nil, "", "", hints, errors.New("malformed multipart body")
+			}
+			if part.FormName() == "languages" {
+				hints.Languages = append(hints.Languages, string(value))
+			} else {
+				hints.Keywords = append(hints.Keywords, string(value))
+			}
+			continue
+		case audioFormField:
+		default:
+			_ = part.Close()
+			continue
+		}
+		if audio != nil {
 			_ = part.Close()
 			continue
 		}
@@ -194,17 +214,20 @@ func parseAudioUpload(req *pluginsdk.WebhookRequest) (audio []byte, mimeType, fi
 		data, readErr := io.ReadAll(io.LimitReader(part, maxAudioBytes+1))
 		_ = part.Close()
 		if readErr != nil {
-			return nil, "", "", errors.New("cannot read uploaded audio")
+			return nil, "", "", hints, errors.New("cannot read uploaded audio")
 		}
 		if len(data) > maxAudioBytes {
-			return nil, "", "", errAudioTooLarge
+			return nil, "", "", hints, errAudioTooLarge
 		}
 		if len(data) == 0 {
-			return nil, "", "", errors.New("audio file is empty")
+			return nil, "", "", hints, errors.New("audio file is empty")
 		}
-		return data, part.Header.Get("Content-Type"), part.FileName(), nil
+		audio, mimeType, filename = data, part.Header.Get("Content-Type"), part.FileName()
 	}
-	return nil, "", "", fmt.Errorf("audio file is required (multipart field %q)", audioFormField)
+	if audio != nil {
+		return audio, mimeType, filename, hints.sanitize(), nil
+	}
+	return nil, "", "", hints, fmt.Errorf("audio file is required (multipart field %q)", audioFormField)
 }
 
 // headerValue looks a header up case-insensitively. kandev canonicalises

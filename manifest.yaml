@@ -75,10 +75,18 @@ ui:
       # Same combo core Voice Mode used, so existing muscle memory survives
       # the extraction. Rebindable under Settings > Keyboard shortcuts.
       default: "mod+shift+m"
-      description: "Start or stop dictation in the focused composer"
+      description: "Device dictation"
       # Dictating into the field you are typing in is the whole feature, so
       # this binding has to fire while the composer holds focus. kandev skips
       # editable targets for plugin keybindings unless they ask for this.
+      allow_in_editor: true
+    - id: "cloud-dictation"
+      default: "mod+shift+d"
+      description: "Cloud dictation"
+      allow_in_editor: true
+    - id: "talk-to-agent"
+      default: "mod+shift+l"
+      description: "Talk to agent"
       allow_in_editor: true
 
 config_schema:
@@ -100,8 +108,7 @@ config_schema:
     openai_model:
       type: string
       title: "Server dictation model"
-      description: "Keep whisper-1 for OpenAI or enter the model ID supplied by your transcription provider."
-      default: "whisper-1"
+      description: "Leave blank for OpenAI. It uses gpt-transcribe. Enter a model ID only for a custom provider. OpenAI retires whisper-1 on 26 February 2027."
     openai_base_url:
       type: string
       title: "Custom transcription URL"

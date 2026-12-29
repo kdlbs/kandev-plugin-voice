@@ -1,4 +1,5 @@
 import { maybeHost } from "./host";
+import type { VoiceMode } from "./settings";
 /**
  * Routes the dictation keyboard shortcut to one composer.
  *
@@ -10,15 +11,26 @@ import { maybeHost } from "./host";
  * opens and before the user has clicked into the field.
  */
 
+/** A recording between two composers. */
+export type ParkedRecording = { cancel(): void };
+
 export type RegisteredAction = {
   /** The element the action renders into, used to test focus containment. */
   element: HTMLElement | null;
   /** False while the action is disabled or its engine is unavailable. */
   usable: () => boolean;
   toggle: () => void;
-  mode?: "device" | "cloud";
-  shortcut?: boolean;
-  resume?: () => void;
+  mode?: VoiceMode;
+  /** Push-to-talk. Without these the shortcut always toggles. */
+  holdToTalk?: () => boolean;
+  press?: () => void;
+  /** `tap` marks a press too short to have been meant. */
+  release?: (tap: boolean) => void;
+  running?: () => boolean;
+  /** Continues a run, with the recording the last composer handed over. */
+  resume?: (parked?: ParkedRecording) => void;
+  /** Hands over a recording without stopping it. */
+  park?: () => ParkedRecording | undefined;
   cancel?: () => void;
   surface?: string;
   taskId?: string | null;
@@ -64,17 +76,30 @@ function ancestorDistance(element: HTMLElement | null, target: Element): number 
   return Number.POSITIVE_INFINITY;
 }
 
+function isActive(action: RegisteredAction, active: NonNullable<ReturnType<typeof activeTask>>) {
+  return action.taskId === active.activeTaskId && (!active.activeSessionId || action.sessionId === active.activeSessionId);
+}
+
 /** Exposed for tests; production code goes through `toggleFocusedAction`. */
 export function selectTargetAction(activeElement: Element | null, mode?: RegisteredAction["mode"]): RegisteredAction | null {
-  const visible = actions.filter(({ element }) =>
-    element?.isConnected && !element.closest('[hidden], [inert], [aria-hidden="true"]') &&
-    (typeof element.checkVisibility !== "function" || element.checkVisibility()));
-  const creation = visible.filter(action => action.surface === "task-create" || action.surface === "new-session");
   const active = activeTask();
-  const candidates = creation.length ? creation : visible.filter(action =>
+  const visible = actions.filter((action) => {
+    const { element: own } = action;
+    // The toolbar hides modes that are not selected. Their shortcuts still work.
+    const element = own?.closest<HTMLElement>(".kv-toolbar") ?? own;
+    // Phones keep the open task's toolbar in a menu, out of the page until opened.
+    if (own && !element?.isConnected) return !!active?.activeTaskId && isActive(action, active);
+    return element?.isConnected && !element.closest('[hidden], [inert], [aria-hidden="true"]') &&
+      (typeof element.checkVisibility !== "function" || element.checkVisibility());
+  });
+  const creation = visible.filter(action => action.surface === "task-create" || action.surface === "new-session");
+  // Quick Chat can sit in front of the active task and reports a task of its own.
+  const dialog = activeElement?.closest('[role="dialog"]');
+  const inDialog = dialog ? visible.filter(({ element }) => dialog.contains(element)) : [];
+  const candidates = inDialog.length ? inDialog : creation.length ? creation : visible.filter(action =>
     action.surface !== "task-chat" || !active?.activeTaskId ||
-    (action.taskId === active.activeTaskId && (!active.activeSessionId || action.sessionId === active.activeSessionId)));
-  const usable = candidates.filter(action => action.usable() && (mode ? action.mode === mode : action.shortcut !== false));
+    isActive(action, active));
+  const usable = candidates.filter(action => action.usable() && (!mode || action.mode === mode));
   if (usable.length === 0) return null;
 
   if (activeElement) {
@@ -96,9 +121,13 @@ export function selectTargetAction(activeElement: Element | null, mode?: Registe
   return usable[usable.length - 1] ?? null;
 }
 
-export function toggleFocusedAction(): boolean {
+export function runningAction(mode?: VoiceMode) {
+  return actions.find((action) => action.mode === mode && action.running?.());
+}
+
+export function toggleFocusedAction(mode?: VoiceMode): boolean {
   const active = typeof document === "undefined" ? null : document.activeElement;
-  const target = selectTargetAction(active);
+  const target = selectTargetAction(active, mode);
   if (!target) return false;
   target.toggle();
   return true;
@@ -115,6 +144,7 @@ let unsubscribe: (() => void) | undefined;
 let following = false;
 let followingMode: RegisteredAction["mode"];
 let owner: RegisteredAction | undefined;
+let parked: ParkedRecording | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
 
 export function stopFollowing() {
@@ -122,6 +152,8 @@ export function stopFollowing() {
   unsubscribe = undefined;
   following = false;
   owner = undefined;
+  parked?.cancel();
+  parked = undefined;
   clearTimeout(expiry);
   document.removeEventListener("focusin", followFocus);
   document.removeEventListener("visibilitychange", onVisibility);
@@ -135,12 +167,16 @@ function onVisibility() {
 
 export function followAction(action: RegisteredAction) {
   if (owner !== action) owner?.cancel?.();
+  parked?.cancel();
+  parked = undefined;
   clearTimeout(expiry);
   let previous = activeTask();
   unsubscribe ??= maybeHost()?.store.subscribe(() => {
     const next = activeTask();
     if (previous?.activeTaskId !== next?.activeTaskId || previous?.activeSessionId !== next?.activeSessionId) {
       previous = next;
+      // Before React removes the composer that is recording.
+      if (owner?.surface === "task-chat") parkOwner();
       queueMicrotask(followFocus);
     }
   });
@@ -151,12 +187,22 @@ export function followAction(action: RegisteredAction) {
   document.addEventListener("visibilitychange", onVisibility);
 }
 
+/** Takes the recording away from its composer, or stops it if it cannot move. */
+export function parkOwner(action = owner) {
+  if (!following || !action || action !== owner) return;
+  owner = undefined;
+  const recording = action.park?.();
+  if (recording) {
+    parked?.cancel();
+    parked = recording;
+  } else action.cancel?.();
+}
+
 function followFocus() {
   if (!following) return;
   const target = selectTargetAction(document.activeElement, followingMode);
-  if (target === owner) return;
-  owner?.cancel?.();
-  owner = undefined;
+  if (target && target === owner) return;
+  parkOwner();
   clearTimeout(expiry);
   if (!target?.resume) {
     // Allow time for a sidebar navigation to mount the replacement chat.
@@ -164,5 +210,7 @@ function followFocus() {
     return;
   }
   owner = target;
-  target.resume();
+  const recording = parked;
+  parked = undefined;
+  target.resume(recording);
 }

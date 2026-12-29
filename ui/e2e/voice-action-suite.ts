@@ -7,8 +7,8 @@ const webSpeechSettings = {
   enabled: true,
   engine: "webSpeech",
   language: "en-US",
-  mode: "toggle",
-  autoSend: false,
+  deviceMode: "toggle",
+  deviceAutoSend: false,
   whisperWebModel: "tiny",
 };
 
@@ -69,8 +69,19 @@ const FAKE_APIS = () => {
   });
 
   const makeStream = () => {
-    const track = { stop: () => (state.trackStops += 1) };
-    return { getTracks: () => [track] };
+    // Pause detection listens to the stream, so it has to carry real sound.
+    const context = new AudioContext();
+    const tone = context.createOscillator();
+    const output = context.createMediaStreamDestination();
+    tone.connect(output);
+    tone.start();
+    const track = output.stream.getTracks()[0]!;
+    const stop = track.stop.bind(track);
+    track.stop = () => {
+      state.trackStops += 1;
+      stop();
+    };
+    return output.stream;
   };
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     configurable: true,
@@ -106,6 +117,10 @@ const FAKE_APIS = () => {
     view.setUint16(34, 16, true);
     write(36, "data");
     view.setUint32(40, samples * 2, true);
+    // Silent recordings are never transcribed.
+    for (let index = 0; index < samples; index += 1) {
+      view.setInt16(44 + index * 2, Math.sin(index / 5) * 8000, true);
+    }
     return new Uint8Array(bytes);
   })();
 
@@ -339,6 +354,14 @@ function registerVoiceActionTests(test: any, expect: any) {
         dialog.getByTestId("submit-message-button").first(),
       ).toBeEnabled({ timeout: 30_000 });
       return { dialog, editor };
+    }
+
+    /** Newer hosts keep the phone composer's plugin actions behind a menu. */
+    async function revealTools(page: any, scope: any, touch: boolean) {
+      if (!touch) return;
+      const more = scope.getByTestId("phone-composer-more");
+      const button = page.getByTestId("voice-plugin-button").filter({ visible: true });
+      if ((await more.count()) && !(await button.count())) await more.first().tap();
     }
 
     async function openNewSession(testPage: any, touch: boolean) {
@@ -655,7 +678,7 @@ function registerVoiceActionTests(test: any, expect: any) {
       );
       await installVoice(testPage, apiClient, {
         ...webSpeechSettings,
-        mode: "hold",
+        deviceMode: "hold",
       });
       const { chat } = await createTask(
         testPage,
@@ -772,7 +795,8 @@ function registerVoiceActionTests(test: any, expect: any) {
         seedData,
         "Voice model loading",
       );
-      const button = chat.getByTestId("voice-plugin-button");
+      await revealTools(testPage, chat, touch);
+      const button = testPage.getByTestId("voice-plugin-button").filter({ visible: true });
       await expectActionPathAndGeometry(button, "task-chat", touch);
       await testPage.evaluate(() => {
         const state = (window as any).__voiceE2E;
@@ -794,7 +818,8 @@ function registerVoiceActionTests(test: any, expect: any) {
           ? 44
           : 40
         : 28;
-      expect(permissionBox!.width).toBeCloseTo(expectedSize, 0);
+      // An active mode shows its label, so only the height stays fixed.
+      expect(permissionBox!.height).toBeCloseTo(expectedSize, 0);
 
       await testPage.evaluate(() => (window as any).__voiceE2E.resolveMedia());
       await expect(button).toHaveAttribute("data-state", "recording");
@@ -808,7 +833,8 @@ function registerVoiceActionTests(test: any, expect: any) {
       await expect(button).toBeDisabled();
       const downloadingBox = await button.boundingBox();
       expect(downloadingBox).not.toBeNull();
-      expect(downloadingBox!.width).toBeCloseTo(permissionBox!.width, 0);
+      expect(downloadingBox!.height).toBeCloseTo(permissionBox!.height, 0);
+      expect(downloadingBox!.width).toBeLessThan(260);
       if (process.env.VOICE_EXPECT_ACTION_API === "action") {
         await expect(button).toHaveAttribute("aria-busy", "true");
       }
@@ -823,6 +849,107 @@ function registerVoiceActionTests(test: any, expect: any) {
         timeout: 30_000,
       });
       await expect(download).toBeHidden();
+    });
+
+    test("changes a shortcut inside its mode card", async ({ testPage, voiceMobilePage, apiClient }: any, testInfo: any) => {
+      const page = selectProjectPage(testPage, voiceMobilePage, testInfo);
+      test.skip(process.env.VOICE_EXPECT_ACTION_API !== "action", "needs a host that places shortcut recorders");
+      const touch = testInfo.project.name === "mobile-chrome";
+      await installVoice(page, apiClient, { ...webSpeechSettings, cloudEnabled: true } as typeof webSpeechSettings);
+      await page.goto(`/settings/plugins/${PLUGIN_ID}`);
+      for (const mode of ["Device dictation", "Cloud dictation", "Talk to agent"]) {
+        const card = page.getByRole("button", { name: `${mode} settings` });
+        await expect(card).toBeEnabled();
+        await card[touch ? "tap" : "click"]();
+      }
+      await expect(page.getByTestId("voice-plugin-settings")).toBeVisible();
+      if (!touch) {
+        const editor = page.getByTestId("voice-shortcut-device-editor");
+        const recorder = editor.locator('[data-testid^="shortcut-recorder-"]');
+        await expect(recorder).toBeVisible();
+        await expect(page.getByTestId("plugin-shortcuts-card")).toHaveCount(0);
+        await recorder.click();
+        await page.keyboard.press("Control+Shift+y");
+        await expect(recorder).toContainText("Y");
+      }
+      const press = touch ? "tap" : "click";
+      const period = page.getByTestId("voice-keep-ready");
+      await expect(period).toContainText("10 minutes");
+      await period[press]();
+      await expect(page.getByRole("option")).toHaveText([/^1 minute /, /^5 minutes /, /^10 minutes /, /^30 minutes /]);
+      await page.getByRole("option", { name: "5 minutes after use" })[press]();
+      await expect(period).toContainText("5 minutes");
+      await page.screenshot({ path: testInfo.outputPath("settings.png"), fullPage: true });
+      const stayConnected = page.getByRole("switch", { name: "Keep connection ready" });
+      await stayConnected[press]();
+      await expect(period).toHaveCount(0);
+      await stayConnected[press]();
+      await expect(period).toContainText("5 minutes");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
+
+    test("edits the draft by voice and keeps listening through a task switch", async ({
+      testPage, voiceMobilePage, apiClient, seedData,
+    }: any, testInfo: any) => {
+      testPage = selectProjectPage(testPage, voiceMobilePage, testInfo);
+      test.skip(process.env.VOICE_EXPECT_ACTION_API !== "action", "needs a host with draft commands");
+      test.skip(testInfo.project.name === "mobile-chrome", "switches through the desktop sidebar");
+      await installVoice(testPage, apiClient);
+      const second = await createTask(testPage, apiClient, seedData, "Voice switch second");
+      const first = await createTask(testPage, apiClient, seedData, "Voice switch first");
+      const speak = (index: number, text: string, end = false) => testPage.evaluate(
+        ({ index, text, end }: { index: number; text: string; end: boolean }) => {
+          const recognition = (window as any).__voiceE2E.speech[index];
+          recognition.emit(text);
+          if (end) recognition.finish();
+        }, { index, text, end });
+      const start = await speechCount(testPage);
+      await first.chat.getByTestId("voice-plugin-button").click();
+      await expect.poll(() => speechCount(testPage)).toBe(start + 1);
+      const text = () => first.editor.evaluate((element: HTMLElement) => element.innerText.replace(/\n+/g, "\n").trim());
+      await speak(start, "First line");
+      await speak(start, "Can dev new line");
+      await speak(start, "second line");
+      await expect.poll(text).toBe("First line\nsecond line");
+      await speak(start, "Kandev, undo");
+      await expect.poll(text).toBe("First line");
+      await speak(start, "Kandev, clear");
+      await expect.poll(text).toBe("");
+      await speak(start, "Kandev, undo");
+      await expect.poll(text).toBe("First line");
+
+      await testPage.getByTestId("sidebar-task-item").filter({ hasText: "Voice switch second" }).first().click();
+      const chat = testPage.locator('[data-testid="session-chat"]:visible').first();
+      await expect(testPage).toHaveURL(new RegExp(second.task.id));
+      await expect(chat.getByTestId("voice-plugin-button")).toHaveAttribute("data-state", "recording");
+      // The browser finishes the last phrase only after the switch.
+      await speak(start, "ends here", true);
+      await expect.poll(() => speechCount(testPage)).toBe(start + 2);
+      await speak(start + 1, "for the second task");
+      const editor = chat.locator('.tiptap.ProseMirror[contenteditable="true"]').first();
+      await expect(editor).toContainText("for the second task");
+      await expect(editor).not.toContainText("ends here");
+      await testPage.getByTestId("sidebar-task-item").filter({ hasText: "Voice switch first" }).first().click();
+      await expect(testPage).toHaveURL(new RegExp(first.task.id));
+      const back = testPage.locator('[data-testid="session-chat"]:visible .tiptap.ProseMirror[contenteditable="true"]').first();
+      await expect(back).toContainText("ends here");
+      await expect(back).not.toContainText("for the second task");
+    });
+
+    test("keeps dictating after the phone tools menu closes", async ({ voiceMobilePage: page, apiClient, seedData }: any, testInfo: any) => {
+      test.skip(testInfo.project.name !== "mobile-chrome", "phone layout");
+      await installVoice(page, apiClient);
+      const { chat, editor } = await createTask(page, apiClient, seedData, "Voice phone menu");
+      const before = await speechCount(page);
+      await revealTools(page, chat, true);
+      const button = page.getByTestId("voice-plugin-button").filter({ visible: true });
+      await button.tap();
+      await expect(button).toHaveAttribute("data-state", "recording");
+      await editor.tap({ force: true });
+      await page.keyboard.press("Escape");
+      await expect(button).toHaveCount(0);
+      await page.evaluate((index: number) => (window as any).__voiceE2E.speech[index].emit("Still listening"), before);
+      await expect(editor).toContainText("Still listening");
     });
 
     test("cancels a pending microphone request when its composer unmounts", async ({
@@ -904,7 +1031,8 @@ function registerVoiceActionTests(test: any, expect: any) {
       // Submission briefly disables the native composer, which must cancel
       // the in-flight recording even though the legacy host re-enables queued
       // input while the agent is still running.
-      await expect(button).toHaveAttribute("data-state", "idle");
+      // Listening can restart at once, so look for the cancelled recording.
+      await expect.poll(() => testPage.evaluate(() => (window as any).__voiceE2E.speechAbortCalls ?? 0)).toBeGreaterThan(0);
       await finishSpeech(testPage, before, "STALE VOICE RESULT");
       await expect(editor).not.toContainText("STALE VOICE RESULT");
 
@@ -921,7 +1049,8 @@ function registerVoiceActionTests(test: any, expect: any) {
         )
         .toBe("WAITING_FOR_INPUT");
       await expect(button).toBeEnabled({ timeout: 60_000 });
-      await expect(button).toHaveAccessibleName("Start dictation");
+      // With task following on, listening continues once the composer is back.
+      await expect(button).toHaveAccessibleName("Stop dictation");
     });
   });
 }

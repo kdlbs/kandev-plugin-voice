@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearHost } from "./host";
+import { installFakeHost } from "./test-host";
 import { followAction, registerAction, resetActions, selectTargetAction, toggleFocusedAction } from "./active-action";
 
 function mountAction(options: { usable?: boolean } = {}) {
@@ -84,6 +86,54 @@ describe("toggleFocusedAction", () => {
     expect(toggleFocusedAction()).toBe(false);
     expect(action.toggle).not.toHaveBeenCalled();
   });
+});
+
+it("reaches Quick Chat in front of an open task", () => {
+  installFakeHost({ store: { getState: () => ({ tasks: { activeTaskId: "open", activeSessionId: "1" } }), subscribe: () => () => {} } });
+  const add = (taskId: string, dialog = false) => {
+    const parent = document.createElement("div");
+    if (dialog) parent.setAttribute("role", "dialog");
+    const field = document.createElement("input");
+    const element = document.createElement("div");
+    parent.append(field, element);
+    document.body.append(parent);
+    const action = { element, surface: "task-chat", taskId, sessionId: "1", usable: () => true, toggle: vi.fn() };
+    registerAction(action);
+    return { action, field };
+  };
+  const quick = add("quick", true);
+  const task = add("open");
+  expect(selectTargetAction(quick.field)).toBe(quick.action);
+  expect(selectTargetAction(task.field)).toBe(task.action);
+  expect(selectTargetAction(null)).toBe(task.action);
+  resetActions();
+  clearHost();
+});
+
+it("follows into a phone composer whose tools menu is closed", async () => {
+  const state = { tasks: { activeTaskId: "a", activeSessionId: "1" } };
+  const listeners = new Set<() => void>();
+  installFakeHost({ store: { getState: () => state, subscribe: (cb) => { listeners.add(cb); return () => listeners.delete(cb); } } });
+  const closed = (taskId: string) => {
+    const action = {
+      element: document.createElement("div"), surface: "task-chat", taskId, sessionId: "1",
+      usable: () => true, toggle: vi.fn(), resume: vi.fn(), cancel: vi.fn(), park: vi.fn(() => ({ cancel: vi.fn() })),
+    };
+    registerAction(action);
+    return action;
+  };
+  const first = closed("a");
+  const second = closed("b");
+  followAction(first);
+  document.dispatchEvent(new FocusEvent("focusin"));
+  expect(first.park).not.toHaveBeenCalled();
+  state.tasks = { activeTaskId: "b", activeSessionId: "1" };
+  listeners.forEach((listener) => listener());
+  await Promise.resolve();
+  expect(first.park).toHaveBeenCalledOnce();
+  expect(second.resume).toHaveBeenCalledExactlyOnceWith(first.park.mock.results[0]!.value);
+  resetActions();
+  clearHost();
 });
 
 it("transfers listening into Create Task and back without two active recordings", async () => {

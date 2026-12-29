@@ -310,8 +310,8 @@ func TestHandleWebhook_FindsContentTypeRegardlessOfHeaderCase(t *testing.T) {
 
 func TestTranscriptionProbe(t *testing.T) {
 	for _, tc := range []struct{ key, want string }{
-		{"", `{"configured":false}`},
-		{"test-key", `{"configured":true}`},
+		{"", `{"configured":false,"retiring":false}`},
+		{"test-key", `{"configured":true,"retiring":false}`},
 	} {
 		p := &voicePlugin{}
 		p.SetHost(newFakeHost(map[string]any{"openai_api_key": tc.key}))

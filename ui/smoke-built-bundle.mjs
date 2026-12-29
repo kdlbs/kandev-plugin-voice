@@ -112,8 +112,8 @@ function hostFixture(withAction, withSettingsRow = false) {
     enabled: true,
     engine: "webSpeech",
     language: "en-US",
-    mode: "toggle",
-    autoSend: false,
+    deviceMode: "toggle",
+    deviceAutoSend: false,
     whisperWebModel: "base",
   };
   const storageValues = new Map([["instance/global/voice-mode", saved]]);
@@ -252,10 +252,10 @@ for (const withAction of [true, false]) {
       current.transcript("new draft");
       assert.deepEqual(second, ["new draft"]);
       assert.equal(submissions, 0);
-      current.transcript("Kandev, envia!");
+      current.transcript("Can dev envia!");
       assert.equal(submissions, 1);
       assert.deepEqual(second, ["new draft"]);
-      await act(async () => { await user.click(button); });
+      await act(async () => { await user.click(container.querySelector('[data-testid="voice-plugin-button"]')); });
     }
     await act(async () => root.unmount());
     container.remove();

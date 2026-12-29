@@ -9,23 +9,30 @@
 import { useEffect, useState } from "react";
 import { CostHistory } from "./cost-history";
 import { ModeCosts } from "./mode-costs";
-import { IconInfo, IconMicrophone, IconWaveform, IconWriting } from "./icons";
+import { IconChevron, IconMicrophone, IconWaveform, IconWriting } from "./icons";
 import { VOICE_TOOLS } from "./voice-tools";
 import { TestButton } from "./test-button";
 import { useProvider } from "./provider";
 import { host } from "./host";
 import { DictationCheck } from "./dictation-check";
+import { validSendPhrase } from "./commands";
+import { relayModelRetiring } from "./engines/server-relay";
+import { LanguagesField, PhraseField, Segmented, WordsField } from "./settings-fields";
+import { useShortcutLabel } from "./shortcut-label";
+import { SHORTCUTS } from "./shortcuts";
 import { detectVoiceCapabilities, resolveActiveEngine } from "./capabilities";
-import { LANGUAGE_OPTIONS } from "./languages";
+import { CLOUD_LANGUAGE_OPTIONS, LANGUAGE_OPTIONS } from "./languages";
 import { formatApproxSize, WHISPER_WEB_MODELS } from "./models";
 import { t, type StringKey } from "./strings";
 import {
   DRAFT_MODEL,
   type CallModel,
+  LIVE_SPEEDS,
   REALTIME_MODELS,
   REALTIME_VOICES,
   updateSettings,
   type IdleTimeout,
+  type KeepReady,
   type RealtimeModel,
   type RealtimeVoice,
   type VoiceEngine,
@@ -211,7 +218,6 @@ function SwitchRow({
   checked,
   onChange,
   testId,
-  compact,
 }: {
   id: string;
   label: string;
@@ -219,7 +225,6 @@ function SwitchRow({
   checked: boolean;
   onChange: (next: boolean) => void;
   testId: string;
-  compact?: boolean;
 }) {
   const { Switch } = ui();
   const control = (
@@ -232,20 +237,6 @@ function SwitchRow({
       className="kv-cursor-pointer"
     />
   );
-  if (compact)
-    return (
-      <div className="kv-compact-switch" data-testid={`${testId}-row`}>
-        <div>
-          <label htmlFor={id}>{label}</label>
-          {help && (
-            <p className="kv-help" id={`${id}-help`}>
-              {help}
-            </p>
-          )}
-        </div>
-        {control}
-      </div>
-    );
   return (
     <SettingsRowView
       label={label}
@@ -320,7 +311,12 @@ function ModeCard({
 }) {
   const { Switch } = ui();
   const { icon: Icon, title, help } = MODE_CARDS[mode];
+  const [open, setOpen] = useState(false);
+  const shortcut = useShortcutLabel(mode);
+  const touch = useCoarsePointer();
   const titleId = `voice-mode-${mode}-title`;
+  const fieldsId = `voice-mode-${mode}-fields`;
+  const expanded = enabled && open;
   return (
     <section className="kv-mode-card" aria-labelledby={titleId} data-testid={`voice-plugin-mode-${mode}`}>
       <header className="kv-mode-heading">
@@ -333,14 +329,153 @@ function ModeCard({
           </h3>
           <p className="kv-help">{t(help)}</p>
         </div>
-        <Switch
-          aria-label={t("modeEnable", { mode: t(title) })}
-          checked={enabled}
-          onCheckedChange={onChange}
-        />
+        <div className="kv-mode-controls">
+          {enabled && !open && !touch && <kbd className="kv-key">{shortcut}</kbd>}
+          <Switch
+            aria-label={t("modeEnable", { mode: t(title) })}
+            checked={enabled}
+            onCheckedChange={(next: boolean) => {
+              onChange(next);
+              setOpen(next);
+            }}
+          />
+          <button
+            type="button"
+            className="kv-disclosure"
+            aria-expanded={expanded}
+            aria-controls={fieldsId}
+            aria-label={t("modeSettings", { mode: t(title) })}
+            disabled={!enabled}
+            onClick={() => setOpen(!open)}
+          >
+            <IconChevron className="kv-icon" />
+          </button>
+        </div>
       </header>
-      {children && <div className="kv-mode-fields">{children}</div>}
+      {enabled && (
+        <div id={fieldsId} className="kv-mode-fields" hidden={!open}>
+          {children}
+        </div>
+      )}
     </section>
+  );
+}
+
+function FieldGroup({ title, children }: { title: StringKey; children: React.ReactNode }) {
+  return (
+    <div className="kv-group" role="group" aria-label={t(title)}>
+      <h4 className="kv-group-title">{t(title)}</h4>
+      <div className="kv-rows">{children}</div>
+    </div>
+  );
+}
+
+type ShortcutLinks = Partial<Pick<PluginPersonalSettingsSlotProps, "shortcutLink" | "shortcutEditor">> | undefined;
+
+/** How a mode is started. Phones have no shortcut and always tap to toggle. */
+function StartingFields({
+  mode,
+  activation,
+  onActivation,
+  autoSend,
+  onAutoSend,
+  shortcuts,
+}: {
+  mode: VoiceMode;
+  activation: VoiceActivationMode;
+  onActivation: (mode: VoiceActivationMode) => void;
+  autoSend?: boolean;
+  onAutoSend?: (send: boolean) => void;
+  shortcuts: ShortcutLinks;
+}) {
+  const touch = useCoarsePointer();
+  const shortcut = useShortcutLabel(mode);
+  const editor = shortcuts?.shortcutEditor?.(SHORTCUTS[mode].id);
+  const link: PluginShortcutLink | null = shortcuts?.shortcutLink?.(SHORTCUTS[mode].id) ?? null;
+  const holds = activation === "hold" && !touch;
+  if (touch && !onAutoSend) return null;
+  return (
+    <FieldGroup title={touch ? "groupRecording" : "groupShortcut"}>
+      {!touch && (
+        <SettingsRowView
+          label={t("settingsShortcutLabel")}
+          testId={`voice-shortcut-${mode}-row`}
+          control={
+            editor ? <div className="kv-shortcut-editor" ref={editor.ref} data-testid={`voice-shortcut-${mode}-editor`} /> :
+            <div className="kv-inline">
+              <kbd className="kv-key">{shortcut}</kbd>
+              {link ? (
+                <a
+                  className="kv-link"
+                  href={link.href}
+                  onClick={link.onClick}
+                  aria-label={t("settingsShortcutChangeFor", { mode: t(MODE_CARDS[mode].title) })}
+                  data-testid={`voice-shortcut-${mode}-link`}
+                >
+                  {t("settingsShortcutChange")}
+                </a>
+              ) : (
+                <span className="kv-help">{t("settingsShortcutFallback")}</span>
+              )}
+            </div>
+          }
+        />
+      )}
+      {!touch && (
+        <SettingsRowView
+          label={t("settingsActivationLabel")}
+          description={t(holds ? "settingsActivationHoldHelp" : "settingsActivationToggleHelp")}
+          testId={`voice-activation-${mode}`}
+          control={
+            <Segmented
+              label={t("settingsActivationLabel")}
+              value={activation}
+              options={[
+                { value: "toggle", label: t("settingsActivationToggle") },
+                { value: "hold", label: t("settingsActivationHold") },
+              ]}
+              onChange={onActivation}
+            />
+          }
+        />
+      )}
+      {onAutoSend && (
+        <SwitchRow
+          id={`voice-auto-send-${mode}`}
+          testId={`voice-auto-send-${mode}`}
+          label={t(holds ? "settingsSendOnRelease" : "settingsSendOnStop")}
+          help={t(holds ? "settingsSendOnReleaseHelp" : "settingsSendOnStopHelp")}
+          checked={autoSend === true}
+          onChange={onAutoSend}
+        />
+      )}
+    </FieldGroup>
+  );
+}
+
+function IdleTimeoutField({
+  mode,
+  selected,
+  onChange,
+}: {
+  mode: VoiceMode;
+  selected: IdleTimeout;
+  onChange: (timeout: IdleTimeout) => void;
+}) {
+  return (
+    <SelectField<IdleTimeout>
+      id={`voice-idle-timeout-${mode}`}
+      label={t("settingsIdleTimeout")}
+      help={t("settingsIdleTimeoutHelp")}
+      selected={selected}
+      options={[
+        { value: "45s", label: t("settingsIdle45s") },
+        { value: "5m", label: t("settingsIdle5m") },
+        { value: "30m", label: t("settingsIdle30m") },
+        { value: "never", label: t("settingsIdleNever") },
+      ]}
+      onChange={onChange}
+    />
   );
 }
 
@@ -355,17 +490,17 @@ function FollowTasks({
 }) {
   return (
     <SwitchRow
-      compact
       id={`voice-follow-${mode}`}
       testId={`voice-follow-${mode}`}
       label={t("modeFollowTasks")}
+      help={t("modeFollowHelp")}
       checked={enabled}
       onChange={onChange}
     />
   );
 }
 
-function DeviceSettings({ settings, save }: VoicePreferences) {
+function DeviceSettings({ settings, save, shortcuts }: VoicePreferences & { shortcuts: ShortcutLinks }) {
   const caps = detectVoiceCapabilities();
   const engines = engineOptions();
   const engine = resolveActiveEngine(settings.engine, caps, false);
@@ -379,158 +514,81 @@ function DeviceSettings({ settings, save }: VoicePreferences) {
       enabled={settings.deviceEnabled}
       onChange={(deviceEnabled) => save({ deviceEnabled })}
     >
-      {settings.deviceEnabled && (
-        <>
-          <SelectField<VoiceEngine>
-            id="voice-plugin-engine"
-            label={t("settingsEngineLabel")}
-            help={engineHelp}
-            selected={settings.engine}
-            options={engines.map((engine) => ({
-              value: engine.value,
-              disabled: !engine.available,
-              label: t(engine.labelKey) + (engine.available ? "" : ` (${t("settingsEngineUnavailable")})`),
+      <StartingFields
+        mode="device"
+        activation={settings.deviceMode}
+        onActivation={(deviceMode) => save({ deviceMode })}
+        autoSend={settings.deviceAutoSend}
+        onAutoSend={(deviceAutoSend) => save({ deviceAutoSend })}
+        shortcuts={shortcuts}
+      />
+      <FieldGroup title="groupTranscription">
+        <SelectField<VoiceEngine>
+          id="voice-plugin-engine"
+          label={t("settingsEngineLabel")}
+          help={engineHelp}
+          selected={settings.engine}
+          options={engines.map((engine) => ({
+            value: engine.value,
+            disabled: !engine.available,
+            label: t(engine.labelKey) + (engine.available ? "" : ` (${t("settingsEngineUnavailable")})`),
+          }))}
+          onChange={(engine) => save({ engine })}
+        />
+        {whisperAvailable && (
+          <SelectField<WhisperWebModelSize>
+            id="voice-plugin-model"
+            label={t("settingsModelLabel")}
+            help={t("settingsModelHelp")}
+            selected={settings.whisperWebModel}
+            options={Object.values(WHISPER_WEB_MODELS).map((model) => ({
+              value: model.size,
+              label: t("settingsModelOption", {
+                label: model.label,
+                size: formatApproxSize(model.approxBytes),
+              }),
             }))}
-            onChange={(engine) => save({ engine })}
+            onChange={(whisperWebModel) => save({ whisperWebModel })}
           />
-          {whisperAvailable && (
-            <SelectField<WhisperWebModelSize>
-              id="voice-plugin-model"
-              label={t("settingsModelLabel")}
-              help={t("settingsModelHelp")}
-              selected={settings.whisperWebModel}
-              options={Object.values(WHISPER_WEB_MODELS).map((model) => ({
-                value: model.size,
-                label: t("settingsModelOption", {
-                  label: model.label,
-                  size: formatApproxSize(model.approxBytes),
-                }),
-              }))}
-              onChange={(whisperWebModel) => save({ whisperWebModel })}
-            />
-          )}
-
-          {window.isSecureContext &&
-            (engine ? (
-              <DictationCheck
-                key={[engine, settings.language, settings.whisperWebModel].join(":")}
-                engine={engine}
-                settings={settings}
-                touch={coarsePointer}
-              />
-            ) : (
-              <p className="kv-help" role="status">
-                {t("settingsNoEngine")}
-              </p>
-            ))}
-          <FollowTasks
-            mode="device"
-            enabled={settings.deviceFollowsTasks}
-            onChange={(deviceFollowsTasks) => save({ deviceFollowsTasks })}
+        )}
+        <SelectField
+          id="voice-plugin-language"
+          label={t("settingsLanguageLabel")}
+          help={t("settingsLanguageHelp")}
+          selected={settings.language}
+          options={[{ value: "auto", label: t("settingsLanguageAuto") }, ...LANGUAGE_OPTIONS]}
+          onChange={(language) => save({ language })}
+        />
+      </FieldGroup>
+      <FieldGroup title="groupBehaviour">
+        <SwitchRow
+          id="voice-plugin-show-dictation-button"
+          testId="voice-plugin-show-dictation-button"
+          label={t("settingsShowDictationButton")}
+          help={t("settingsShowDictationButtonHelp")}
+          checked={settings.showDictationButton}
+          onChange={(showDictationButton) => save({ showDictationButton })}
+        />
+        <FollowTasks
+          mode="device"
+          enabled={settings.deviceFollowsTasks}
+          onChange={(deviceFollowsTasks) => save({ deviceFollowsTasks })}
+        />
+      </FieldGroup>
+      {window.isSecureContext &&
+        (engine ? (
+          <DictationCheck
+            key={[engine, settings.language, settings.whisperWebModel].join(":")}
+            engine={engine}
+            settings={settings}
+            touch={coarsePointer}
           />
-        </>
-      )}
+        ) : (
+          <p className="kv-help" role="status">
+            {t("settingsNoEngine")}
+          </p>
+        ))}
     </ModeCard>
-  );
-}
-
-function RecordingPreferences({
-  settings,
-  save,
-  shortcutLink,
-}: VoicePreferences & { shortcutLink: PluginShortcutLink | null }) {
-  const coarsePointer = useCoarsePointer();
-  return (
-    <details className="kv-advanced">
-      <summary>{t("modeAdvanced")}</summary>
-      <SelectField
-        id="voice-plugin-language"
-        label={t("settingsLanguageLabel")}
-        help={t("settingsLanguageHelp")}
-        selected={settings.language}
-        options={[{ value: "auto", label: t("settingsLanguageAuto") }, ...LANGUAGE_OPTIONS]}
-        onChange={(language) => save({ language })}
-      />
-
-      <SwitchRow
-        id="voice-plugin-show-dictation-button"
-        testId="voice-plugin-show-dictation-button"
-        label={t("settingsShowDictationButton")}
-        help={t("settingsShowDictationButtonHelp")}
-        checked={settings.showDictationButton}
-        onChange={(showDictationButton) => save({ showDictationButton })}
-      />
-
-      {coarsePointer ? (
-        <SettingsRowView
-          label={t("settingsActivationLabel")}
-          description={t("settingsTouchModeHelp")}
-          testId="voice-plugin-touch-mode"
-          control={<span className="kv-settings-value">{t("settingsActivationToggle")}</span>}
-        />
-      ) : (
-        <SelectField<VoiceActivationMode>
-          id="voice-plugin-mode"
-          label={t("settingsActivationLabel")}
-          help={t("settingsActivationHelp")}
-          selected={settings.mode}
-          options={[
-            { value: "toggle", label: t("settingsActivationToggle") },
-            { value: "hold", label: t("settingsActivationHold") },
-          ]}
-          onChange={(mode) => save({ mode })}
-        />
-      )}
-
-      <SwitchRow
-        id="voice-plugin-auto-send"
-        testId="voice-plugin-auto-send"
-        label={t("settingsAutoSendLabel")}
-        help={t("settingsAutoSendHelp")}
-        checked={settings.autoSend}
-        onChange={(autoSend) => save({ autoSend })}
-      />
-
-      <SettingsRowView
-        label={t("settingsShortcutLabel")}
-        description={t("settingsShortcutHelp")}
-        testId="voice-plugin-shortcut-row"
-        control={
-          shortcutLink ? (
-            <a
-              className="kv-link"
-              href={shortcutLink.href}
-              onClick={shortcutLink.onClick}
-              data-testid="voice-plugin-shortcut-link"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                minHeight: coarsePointer ? 44 : 28,
-                paddingInline: "0.25rem",
-              }}
-            >
-              {t("settingsShortcutAction")}
-            </a>
-          ) : (
-            <span className="kv-help">{t("settingsShortcutFallback")}</span>
-          )
-        }
-      />
-
-      <SelectField<IdleTimeout>
-        id="voice-plugin-idle-timeout"
-        label={t("settingsIdleTimeout")}
-        help={t("settingsIdleTimeoutHelp")}
-        selected={settings.idleTimeout}
-        options={[
-          { value: "45s", label: t("settingsIdle45s") },
-          { value: "5m", label: t("settingsIdle5m") },
-          { value: "30m", label: t("settingsIdle30m") },
-          { value: "never", label: t("settingsIdleNever") },
-        ]}
-        onChange={(idleTimeout) => save({ idleTimeout })}
-      />
-    </details>
   );
 }
 
@@ -543,7 +601,7 @@ function ProviderTest({
   dirty?: boolean;
   label?: string;
 }) {
-  const { status, test } = useProvider(model);
+  const { status, hintsRejected, test } = useProvider(model);
   const touch = useCoarsePointer();
   return (
     <div
@@ -574,6 +632,7 @@ function ProviderTest({
               failed: t("providerFailed"),
             }[status]}
       </span>
+      {hintsRejected && <p className="kv-help">{t("settingsHintsRejected")}</p>}
     </div>
   );
 }
@@ -616,167 +675,269 @@ function CloudRecordingCheck({ settings }: { settings: VoiceSettings }) {
   );
 }
 
-function CloudSettings({ settings, save, form }: VoicePreferences & { form: InstallationForm }) {
+function CloudSettings({
+  settings,
+  save,
+  form,
+  shortcuts,
+}: VoicePreferences & { form: InstallationForm; shortcuts: ShortcutLinks }) {
+  const live = settings.cloudEngine === "live";
+  const touch = useCoarsePointer();
+  // Resolves the probe that also reports a retiring model.
+  useServerRelayAvailable(settings.cloudEnabled && !live);
   return (
-    <ModeCard
-      mode="cloud"
-      enabled={settings.cloudEnabled}
-      onChange={(cloudEnabled) => save({ cloudEnabled })}
-    >
-      {settings.cloudEnabled && (
-        <>
-          <div
-            className="kv-toolbar-choice kv-cloud-choice"
-            role="group"
-            aria-label={t("modeCloudEngine")}
-            aria-describedby="voice-cloud-mode-help"
-          >
-            {(["live", "recorded"] as const).map((cloudEngine) => (
-              <button
-                key={cloudEngine}
-                type="button"
-                aria-pressed={settings.cloudEngine === cloudEngine}
-                onClick={() => {
-                  if (settings.cloudEngine !== cloudEngine) save({ cloudEngine });
-                }}
-              >
-                {t(cloudEngine === "live" ? "modeCloudLive" : "modeCloudRecorded")}
-              </button>
-            ))}
-          </div>
-          <p id="voice-cloud-mode-help" className="kv-cloud-mode-help kv-help">
-            {t(settings.cloudEngine === "live" ? "modeCloudLiveHelp" : "modeCloudRecordedHelp")}
-          </p>
-          {settings.cloudEngine === "live" ? (
-            <ProviderTest
-              key={form?.savedRevision}
-              model={DRAFT_MODEL}
-              dirty={form?.dirty}
-              label={t("modeTestTranscription")}
+    <ModeCard mode="cloud" enabled={settings.cloudEnabled} onChange={(cloudEnabled) => save({ cloudEnabled })}>
+      <StartingFields
+        mode="cloud"
+        activation={settings.cloudMode}
+        onActivation={(cloudMode) => save({ cloudMode })}
+        autoSend={settings.cloudAutoSend}
+        onAutoSend={(cloudAutoSend) => save({ cloudAutoSend })}
+        shortcuts={shortcuts}
+      />
+      <FieldGroup title="groupTranscription">
+        <SettingsRowView
+          label={t("modeCloudEngine")}
+          description={t(live ? "modeCloudLiveHelp" : "modeCloudRecordedHelp")}
+          descriptionId="voice-cloud-mode-help"
+          control={
+            <Segmented
+              label={t("modeCloudEngine")}
+              describedBy="voice-cloud-mode-help"
+              value={settings.cloudEngine}
+              options={[
+                { value: "live", label: t("modeCloudLive") },
+                { value: "recorded", label: t("modeCloudRecorded") },
+              ]}
+              onChange={(cloudEngine) => save({ cloudEngine })}
             />
-          ) : (
-            <CloudRecordingCheck key={form?.savedRevision} settings={settings} />
-          )}
-          <ModeCosts mode="cloud" />
-          <FollowTasks
-            mode="cloud"
-            enabled={settings.cloudFollowsTasks}
-            onChange={(cloudFollowsTasks) => save({ cloudFollowsTasks })}
+          }
+        />
+        <SettingsRowView
+          label={t("settingsLanguagesLabel")}
+          description={t("settingsLanguagesHelp")}
+          descriptionId="voice-cloud-languages-help"
+          controlId="voice-cloud-languages"
+          control={
+            <LanguagesField
+              id="voice-cloud-languages"
+              selected={settings.cloudLanguages}
+              options={CLOUD_LANGUAGE_OPTIONS}
+              onChange={(cloudLanguages) => save({ cloudLanguages })}
+            />
+          }
+        />
+        {live && (
+          <SettingsRowView
+            label={t("settingsLiveSpeed")}
+            description={t("settingsLiveSpeedHelp")}
+            control={
+              <Segmented
+                label={t("settingsLiveSpeed")}
+                value={settings.liveSpeed}
+                options={LIVE_SPEEDS.map((value) => ({ value, label: t(LIVE_SPEED_LABELS[value]) }))}
+                onChange={(liveSpeed) => save({ liveSpeed })}
+              />
+            }
           />
+        )}
+      </FieldGroup>
+      <FieldGroup title="groupBehaviour">
+        {live && (
+          <SwitchRow
+            id="voice-stay-connected"
+            testId="voice-stay-connected"
+            label={t("settingsKeepReady")}
+            help={t("settingsKeepReadyHelp")}
+            checked={settings.cloudStayConnected}
+            onChange={(cloudStayConnected) => save({ cloudStayConnected })}
+          />
+        )}
+        {live && settings.cloudStayConnected && (
+          <SelectField<KeepReady>
+            id="voice-keep-ready"
+            label={t("settingsKeepReadyFor")}
+            selected={settings.cloudKeepReady}
+            options={[
+              { value: "1m", label: t("settingsKeepReady1m") },
+              { value: "5m", label: t("settingsKeepReady5m") },
+              { value: "10m", label: t("settingsKeepReady10m") },
+              { value: "30m", label: t("settingsKeepReady30m") },
+            ]}
+            onChange={(cloudKeepReady) => save({ cloudKeepReady })}
+          />
+        )}
+        {live && (touch || settings.cloudMode === "toggle") && (
+          <IdleTimeoutField
+            mode="cloud"
+            selected={settings.cloudIdleTimeout}
+            onChange={(cloudIdleTimeout) => save({ cloudIdleTimeout })}
+          />
+        )}
+        <FollowTasks
+          mode="cloud"
+          enabled={settings.cloudFollowsTasks}
+          onChange={(cloudFollowsTasks) => save({ cloudFollowsTasks })}
+        />
+      </FieldGroup>
+      {live ? (
+        <ProviderTest
+          key={form?.savedRevision}
+          model={DRAFT_MODEL}
+          dirty={form?.dirty}
+          label={t("modeTestTranscription")}
+        />
+      ) : (
+        <>
+          <CloudRecordingCheck key={form?.savedRevision} settings={settings} />
+          {relayModelRetiring() && (
+            <p className="kv-mode-note" role="note">
+              {t("settingsModelRetiring")}
+            </p>
+          )}
         </>
       )}
+      <ModeCosts mode="cloud" />
     </ModeCard>
   );
 }
 
-function SpokenReplies({ settings, save }: VoicePreferences) {
-  const { Switch } = ui();
-  const [showInfo, setShowInfo] = useState(false);
-  return (
-    <div className="kv-spoken-row">
-      <label htmlFor="voice-plugin-spoken-replies">{t("settingsSpokenReplies")}</label>
-      <span className="kv-spoken-info" data-open={showInfo}>
-        <button
-          type="button"
-          className="kv-info-button"
-          aria-label={t("modeSpokenInfo")}
-          aria-describedby="voice-spoken-info"
-          onClick={() => setShowInfo((open) => !open)}
-          onBlur={() => setShowInfo(false)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") setShowInfo(false);
-          }}
-        >
-          <IconInfo className="kv-icon" />
-        </button>
-        <span role="tooltip" id="voice-spoken-info">
-          {t("modeSpokenHelp")}
-        </span>
-      </span>
-      <Switch
-        id="voice-plugin-spoken-replies"
-        data-testid="voice-plugin-spoken-replies"
-        checked={settings.spokenReplies}
-        onCheckedChange={(spokenReplies: boolean) => save({ spokenReplies })}
-      />
-    </div>
-  );
-}
+const LIVE_SPEED_LABELS = {
+  faster: "settingsLiveFaster",
+  balanced: "settingsLiveBalanced",
+  accurate: "settingsLiveAccurate",
+} as const;
 
 function AgentSettings({
-  admin,
   form,
   settings,
   save,
-}: VoicePreferences & { admin: boolean; form: InstallationForm }) {
+  shortcuts,
+}: VoicePreferences & { form: InstallationForm; shortcuts: ShortcutLinks }) {
   return (
-    <ModeCard
-      mode="agent"
-      enabled={settings.agentEnabled}
-      onChange={(agentEnabled) => save({ agentEnabled })}
-    >
-      {settings.agentEnabled && (
-        <>
-          <SelectField<RealtimeModel>
-            id="voice-plugin-realtime-model"
-            label={t("settingsRealtimeModelLabel")}
-            help={t("settingsRealtimeModelHelp")}
-            selected={settings.realtimeModel}
-            options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
-            onChange={(realtimeModel) => save({ realtimeModel })}
+    <ModeCard mode="agent" enabled={settings.agentEnabled} onChange={(agentEnabled) => save({ agentEnabled })}>
+      <StartingFields
+        mode="agent"
+        activation={settings.agentMode}
+        onActivation={(agentMode) => save({ agentMode })}
+        shortcuts={shortcuts}
+      />
+      <FieldGroup title="groupConversation">
+        <SelectField<RealtimeModel>
+          id="voice-plugin-realtime-model"
+          label={t("settingsRealtimeModelLabel")}
+          help={t("settingsRealtimeModelHelp")}
+          selected={settings.realtimeModel}
+          options={REALTIME_MODELS.map((value) => ({ value, label: t(MODEL_LABELS[value]) }))}
+          onChange={(realtimeModel) => save({ realtimeModel })}
+        />
+        <SwitchRow
+          id="voice-plugin-spoken-replies"
+          testId="voice-plugin-spoken-replies"
+          label={t("settingsSpokenReplies")}
+          help={t("settingsSpokenRepliesHelp")}
+          checked={settings.spokenReplies}
+          onChange={(spokenReplies) => save({ spokenReplies })}
+        />
+        {settings.spokenReplies && (
+          <SelectField<RealtimeVoice>
+            id="voice-plugin-coordinator-voice"
+            label={t("settingsCoordinatorVoiceLabel")}
+            help={t("settingsCoordinatorVoiceHelp")}
+            selected={settings.coordinatorVoice}
+            options={REALTIME_VOICES.map((value) => ({
+              value,
+              label: value.charAt(0).toUpperCase() + value.slice(1),
+            }))}
+            onChange={(coordinatorVoice) => save({ coordinatorVoice })}
           />
-          <ProviderTest
-            key={settings.realtimeModel + ":" + (form?.savedRevision ?? 0)}
-            model={settings.realtimeModel}
-            dirty={form?.dirty}
-          />
-          <SpokenReplies settings={settings} save={save} />
-          {settings.spokenReplies && (
-            <SelectField<RealtimeVoice>
-              id="voice-plugin-coordinator-voice"
-              label={t("settingsCoordinatorVoiceLabel")}
-              help={t("settingsCoordinatorVoiceHelp")}
-              selected={settings.coordinatorVoice}
-              options={REALTIME_VOICES.map((value) => ({
-                value,
-                label: value.charAt(0).toUpperCase() + value.slice(1),
-              }))}
-              onChange={(coordinatorVoice) => save({ coordinatorVoice })}
-            />
-          )}
-          <ModeCosts mode="agent" />
-          <details className="kv-card-fold">
-            <summary>{t("modeAvailableTools")}</summary>
-            <p className="kv-help">{t("modeToolsHelp")}</p>
-            <dl className="kv-tool-list">
-              {VOICE_TOOLS.map((tool) => (
-                <div key={tool.id}>
-                  <dt>
-                    {t(tool.label)} <code>{tool.id}</code>
-                  </dt>
-                  <dd>{t(tool.help)}</dd>
-                </div>
-              ))}
-            </dl>
-          </details>
-          <FollowTasks
-            mode="agent"
-            enabled={settings.agentFollowsTasks}
-            onChange={(agentFollowsTasks) => save({ agentFollowsTasks })}
-          />
-        </>
-      )}
-      {admin ? (
-        <details className="kv-card-fold" data-testid="voice-openai-setup">
-          <summary>{t("modeOpenAISetup")}</summary>
-          <OpenAISetup form={form} />
-        </details>
-      ) : (
-        <p className="kv-help" data-testid="voice-plugin-realtime-provider">
-          {t("settingsRealtimeGuidance")}
-        </p>
-      )}
+        )}
+      </FieldGroup>
+      <FieldGroup title="groupBehaviour">
+        <IdleTimeoutField
+          mode="agent"
+          selected={settings.agentIdleTimeout}
+          onChange={(agentIdleTimeout) => save({ agentIdleTimeout })}
+        />
+        <FollowTasks
+          mode="agent"
+          enabled={settings.agentFollowsTasks}
+          onChange={(agentFollowsTasks) => save({ agentFollowsTasks })}
+        />
+      </FieldGroup>
+      <ProviderTest
+        key={settings.realtimeModel + ":" + (form?.savedRevision ?? 0)}
+        model={settings.realtimeModel}
+        dirty={form?.dirty}
+      />
+      <ModeCosts mode="agent" />
+      <details className="kv-card-fold">
+        <summary>{t("modeAvailableTools")}</summary>
+        <p className="kv-help">{t("modeToolsHelp")}</p>
+        <dl className="kv-tool-list">
+          {VOICE_TOOLS.map((tool) => (
+            <div key={tool.id}>
+              <dt>
+                {t(tool.label)} <code>{tool.id}</code>
+              </dt>
+              <dd>{t(tool.help)}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
     </ModeCard>
+  );
+}
+
+function PageSection({ title, card = true, children }: { title: StringKey; card?: boolean; children: React.ReactNode }) {
+  return (
+    <section className="kv-section" aria-label={t(title)}>
+      <h2 className="kv-section-title">{t(title)}</h2>
+      {card ? <div className="kv-mode-card kv-rows">{children}</div> : children}
+    </section>
+  );
+}
+
+function WordsAndCommands({ settings, save, editing }: VoicePreferences & { editing: boolean }) {
+  return (
+    <PageSection title="sectionWords">
+      <SettingsRowView
+        label={t("settingsVocabulary")}
+        description={t("settingsVocabularyHelp")}
+        descriptionId="voice-vocabulary-help"
+        controlId="voice-vocabulary"
+        control={
+          <WordsField
+            id="voice-vocabulary"
+            words={settings.vocabulary}
+            onChange={(vocabulary) => save({ vocabulary })}
+          />
+        }
+      />
+      <SettingsRowView
+        label={t("settingsSendPhrase")}
+        description={t("settingsSendPhraseHelp")}
+        descriptionId="voice-send-phrase-help"
+        controlId="voice-send-phrase"
+        control={
+          <PhraseField
+            id="voice-send-phrase"
+            value={settings.sendPhrase}
+            placeholder={t("settingsSendPhrasePlaceholder")}
+            validate={(phrase) => (validSendPhrase(phrase) ? undefined : t("settingsSendPhraseShort"))}
+            onChange={(sendPhrase) => save({ sendPhrase })}
+          />
+        }
+      />
+      <SwitchRow
+        id="voice-commands"
+        testId="voice-commands"
+        label={t("settingsVoiceCommands")}
+        help={t(editing ? "settingsVoiceCommandsMoreHelp" : "settingsVoiceCommandsHelp")}
+        checked={settings.voiceCommands}
+        onChange={(voiceCommands) => save({ voiceCommands })}
+      />
+    </PageSection>
   );
 }
 
@@ -811,73 +972,95 @@ export function VoiceSettingsPage(props?: VoiceSettingsPageProps) {
         </Alert>
       )}
 
-      <SwitchRow
-        compact
-        id="voice-plugin-enabled"
-        testId="voice-plugin-enabled"
-        label={t("settingsEnabledLabel")}
-        help={t("settingsEnabledHelp")}
-        checked={settings.enabled}
-        onChange={(enabled) => save({ enabled })}
-      />
+      <PageSection title="sectionGeneral">
+        <SwitchRow
+          id="voice-plugin-enabled"
+          testId="voice-plugin-enabled"
+          label={t("settingsEnabledLabel")}
+          help={t("settingsEnabledHelp")}
+          checked={settings.enabled}
+          onChange={(enabled) => save({ enabled })}
+        />
+        {settings.enabled && (
+          <SettingsRowView
+            label={t("modeToolbar")}
+            control={
+              <Segmented
+                label={t("modeToolbar")}
+                value={settings.toolbar}
+                options={[
+                  { value: "separate", label: t("modeSeparate") },
+                  { value: "combined", label: t("modeCombined") },
+                ]}
+                onChange={(toolbar) => save({ toolbar })}
+              />
+            }
+          />
+        )}
+        {settings.enabled && (
+          <SwitchRow
+            id="voice-sounds"
+            testId="voice-sounds"
+            label={t("settingsSounds")}
+            help={t("settingsSoundsHelp")}
+            checked={settings.sounds}
+            onChange={(sounds) => save({ sounds })}
+          />
+        )}
+      </PageSection>
 
       {settings.enabled && (
         <>
-          <div className="kv-toolbar-settings">
-            <h3 className="kv-mode-title" id="voice-toolbar-label">
-              {t("modeToolbar")}
-            </h3>
-            <div className="kv-toolbar-choice" role="group" aria-labelledby="voice-toolbar-label">
-              {(["separate", "combined"] as const).map((toolbar) => (
-                <button
-                  key={toolbar}
-                  type="button"
-                  aria-pressed={settings.toolbar === toolbar}
-                  onClick={() => save({ toolbar })}
-                >
-                  {t(toolbar === "separate" ? "modeSeparate" : "modeCombined")}
-                </button>
-              ))}
-            </div>
-          </div>
-          <DeviceSettings settings={settings} save={save} />
-          <CloudSettings settings={settings} save={save} form={slotProps?.installationForm} />
-          <AgentSettings
+          <PageSection title="sectionModes" card={false}>
+            <DeviceSettings settings={settings} save={save} shortcuts={slotProps} />
+            <CloudSettings
+              settings={settings}
+              save={save}
+              form={slotProps?.installationForm}
+              shortcuts={slotProps}
+            />
+            <AgentSettings
+              settings={settings}
+              save={save}
+              form={slotProps?.installationForm}
+              shortcuts={slotProps}
+            />
+          </PageSection>
+          <WordsAndCommands
             settings={settings}
             save={save}
-            form={slotProps?.installationForm}
-            admin={slotProps?.isAdministrator ?? true}
-          />
-          <p className="kv-mode-note">{t("modeFollowNote")}</p>
-          <RecordingPreferences
-            settings={settings}
-            save={save}
-            shortcutLink={slotProps?.shortcutLink?.("toggle-dictation") ?? null}
+            // Hosts that place shortcuts here also let a plugin edit the draft.
+            editing={!!slotProps?.shortcutEditor}
           />
         </>
       )}
-      {!settings.enabled && slotProps?.installationForm && (
-        <details className="kv-advanced">
-          <summary>{t("modeOpenAISetup")}</summary>
-          <OpenAISetup form={slotProps.installationForm} />
-        </details>
-      )}
-      {host().api.supportsCostEstimates && (
-        <details className="kv-fold" onToggle={(e) => setShowHistory(e.currentTarget.open)}>
-          <summary style={{ cursor: "pointer", paddingBlock: 10, fontSize: 14, fontWeight: 500 }}>
-            {t("usageTitle")}
-          </summary>
-          <SwitchRow
-            id="voice-track-costs"
-            testId="voice-track-costs"
-            label={t("usageTrack")}
-            help={t("usageTrackHelp")}
-            checked={settings.trackCosts}
-            onChange={(trackCosts) => save({ trackCosts })}
-          />
-          {showHistory && <CostHistory />}
-        </details>
-      )}
+
+      <PageSection title="sectionOpenAI">
+        {(slotProps?.isAdministrator ?? true) ? (
+          <details className="kv-card-fold" data-testid="voice-openai-setup">
+            <summary>{t("modeOpenAISetup")}</summary>
+            <OpenAISetup form={slotProps?.installationForm} />
+          </details>
+        ) : (
+          <p className="kv-help" data-testid="voice-plugin-realtime-provider">
+            {t("settingsRealtimeGuidance")}
+          </p>
+        )}
+        {host().api.supportsCostEstimates && (
+          <details className="kv-card-fold" onToggle={(e) => setShowHistory(e.currentTarget.open)}>
+            <summary>{t("usageTitle")}</summary>
+            <SwitchRow
+              id="voice-track-costs"
+              testId="voice-track-costs"
+              label={t("usageTrack")}
+              help={t("usageTrackHelp")}
+              checked={settings.trackCosts}
+              onChange={(trackCosts) => save({ trackCosts })}
+            />
+            {showHistory && <CostHistory />}
+          </details>
+        )}
+      </PageSection>
     </div>
   );
 }

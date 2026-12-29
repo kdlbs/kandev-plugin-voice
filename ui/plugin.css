@@ -481,38 +481,45 @@
   to { opacity: 1; inset-block-start: 0; }
 }
 
-.kv-fold { border-block-start: 1px solid var(--border); }
-.kv-fold > summary {
-  cursor: pointer;
-  padding: .875rem 0;
-  font-size: .875rem;
-  font-weight: 500;
+.kv-section {
+  display: grid;
+  gap: 0.75rem;
+  min-inline-size: 0;
 }
-.kv-fold > summary::marker { color: var(--muted-foreground); }
+
+.kv-section-title {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
 
 .kv-mode-card {
-  min-width: 0;
-  padding: clamp(0.75rem, 3vw, 1.125rem);
+  min-inline-size: 0;
+  padding: 0 1rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   background: var(--card, var(--background));
 }
 
+.kv-rows > * + * {
+  border-block-start: 1px solid var(--border);
+}
+
 .kv-mode-heading {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: start;
+  align-items: center;
   gap: 0.75rem;
-}
-
-.kv-mode-heading .kv-help {
-  margin-block-start: 0.25rem;
+  padding-block: 0.75rem;
 }
 
 .kv-mode-title {
+  margin: 0;
   color: var(--foreground);
   font-weight: 600;
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
 }
 
 .kv-mode-icon {
@@ -525,43 +532,97 @@
   background: color-mix(in srgb, var(--primary) 15%, transparent);
 }
 
-.kv-mode-fields:empty {
-  display: none;
+.kv-mode-controls,
+.kv-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.kv-shortcut-editor {
+  min-width: 0;
+}
+
+.kv-disclosure {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border-radius: 0.375rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.kv-disclosure:hover:not(:disabled) {
+  color: var(--foreground);
+  background: var(--accent);
+}
+
+.kv-disclosure:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.kv-disclosure[aria-expanded="true"] .kv-icon {
+  transform: rotate(180deg);
 }
 
 .kv-mode-fields {
-  margin-block-start: 0.75rem;
-  padding-inline-start: 2.75rem;
+  min-inline-size: 0;
+  padding-block-end: 0.5rem;
+  border-block-start: 1px solid var(--border);
 }
 
-.kv-toolbar-settings,
-.kv-toolbar-choice,
-.kv-spoken-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+.kv-mode-fields[hidden] {
+  display: none;
 }
 
-.kv-toolbar-settings {
-  justify-content: space-between;
-  flex-wrap: wrap;
+.kv-group-title {
+  margin: 0;
+  padding-block: 1rem 0.125rem;
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
+.kv-key {
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* Segmented choice: also used by the chat toolbar's mode picker. */
 .kv-toolbar-choice {
-  gap: 0.125rem;
-  padding: 0.1875rem;
+  display: inline-flex;
+  max-inline-size: 100%;
+  padding: 0.125rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
 
 .kv-toolbar-choice button,
 .kv-mode-options button,
-.kv-info-button,
 .kv-mode-trigger {
+  position: relative;
   cursor: pointer;
   border-radius: 0.375rem;
-  padding: 0.375rem 0.625rem;
+  padding: 0.25rem 0.625rem;
   font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.kv-toolbar-choice button {
+  color: var(--muted-foreground);
+  white-space: nowrap;
 }
 
 .kv-toolbar-choice button[aria-pressed="true"],
@@ -570,37 +631,122 @@
   color: var(--accent-foreground);
 }
 
-.kv-card-fold,
-.kv-advanced {
-  border-block-start: 1px solid var(--border);
-  padding-block: 0.5rem;
+.kv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
 }
 
-.kv-card-fold summary,
-.kv-advanced summary {
+.kv-chip,
+.kv-chip-add {
+  box-sizing: border-box;
+  block-size: 1.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  font-size: 0.8125rem;
+}
+
+.kv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-inline-size: 100%;
+  padding-inline: 0.5rem 0.25rem;
+  overflow-wrap: anywhere;
+  background: var(--muted);
+}
+
+.kv-chip button {
+  position: relative;
+  inline-size: 1.125rem;
+  border-radius: 0.25rem;
+  color: var(--muted-foreground);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.kv-chip button:hover {
+  color: var(--foreground);
+}
+
+.kv-chip-add {
+  inline-size: 7rem;
+  padding: 0 0.5rem;
+  border-style: dashed;
+  background: transparent;
+  color: var(--foreground);
+}
+
+select.kv-chip-add {
+  inline-size: 5.5rem;
+  cursor: pointer;
+}
+
+select.kv-chip-add option {
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+
+.kv-phrase {
+  inline-size: min(100%, 16rem);
+}
+
+.kv-input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: 1.75rem;
+  padding-inline: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+}
+
+.kv-chip-add::placeholder,
+.kv-input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.kv-input[aria-invalid="true"] {
+  border-color: var(--destructive);
+}
+
+.kv-error {
+  margin: 0.25rem 0 0;
+  color: var(--destructive);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.kv-settings :is(button, select, input, summary, a):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.kv-card-fold {
+  padding-block: 0.375rem;
+}
+
+.kv-mode-fields > .kv-card-fold {
+  border-block-start: 1px solid var(--border);
+}
+
+.kv-card-fold summary {
   cursor: pointer;
   color: var(--foreground);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   line-height: 1.4;
   padding-block: 0.375rem;
 }
 
-.kv-card-fold summary:hover,
-.kv-advanced summary:hover {
+.kv-card-fold summary:hover {
   text-decoration: underline;
 }
 
 .kv-card-fold[open] > .kv-help {
   margin-block: 0.375rem;
-}
-
-.kv-cloud-choice {
-  inline-size: fit-content;
-  max-inline-size: 100%;
-}
-
-.kv-cloud-mode-help {
-  margin-block: 0.375rem 0;
 }
 
 .kv-tool-list > div {
@@ -624,56 +770,22 @@
   font-size: 0.75rem;
 }
 
-.kv-tool-list dd,
-.kv-help {
+.kv-tool-list dd {
   color: var(--muted-foreground);
   font-size: 0.8125rem;
 }
 
 .kv-mode-note {
-  padding: 0.75rem;
+  margin-block: 0.5rem;
+  padding: 0.625rem 0.75rem;
   border-radius: 0.5rem;
   background: var(--muted);
   color: var(--muted-foreground);
   font-size: 0.8125rem;
 }
 
-.kv-spoken-row {
-  padding-block: 0.5rem;
-  font-size: 0.875rem;
-}
-
-.kv-spoken-info {
+.kv-test-button {
   position: relative;
-  display: inline-flex;
-}
-
-.kv-info-button {
-  display: grid;
-  place-items: center;
-  padding: 0.375rem;
-  color: var(--muted-foreground);
-}
-
-.kv-spoken-info [role="tooltip"] {
-  display: none;
-  position: absolute;
-  z-index: 20;
-  inset-block-end: calc(100% + 0.25rem);
-  inset-inline-start: -4rem;
-  width: min(18rem, 68vw);
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  padding: 0.625rem 0.75rem;
-  background: var(--popover);
-  color: var(--popover-foreground);
-  box-shadow: 0 0.5rem 1rem #0003;
-}
-
-.kv-spoken-info:hover [role="tooltip"],
-.kv-info-button:focus-visible + [role="tooltip"],
-.kv-spoken-info[data-open="true"] [role="tooltip"] {
-  display: block;
 }
 
 .kv-toolbar [hidden] { display: none; }
@@ -753,6 +865,10 @@
   min-inline-size: 2.75rem;
 }
 
+.kv-toolbar .kv-action[data-active="true"][data-touch="true"] button::before {
+  inset-block: 0.4375rem;
+}
+
 .kv-toolbar .kv-mode-trigger,
 .kv-toolbar .kv-mode-select {
   display: grid;
@@ -786,37 +902,49 @@
 .kv-mode-options button:hover { background: var(--accent); }
 
 @media (max-width: 640px) {
-  .kv-mode-fields { padding-inline-start: 0; }
+  .kv-mode-card { padding-inline: 0.75rem; }
   .kv-tool-list > div { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
 }
 
+/* Phones: controls stay about 30px tall. The invisible ::after makes the area
+ * that responds to a tap larger without drawing a larger control. */
 @media (pointer: coarse) {
-  .kv-card-fold summary,
-  .kv-advanced summary,
-  .kv-info-button,
-  .kv-toolbar-choice button,
   .kv-mode-options button,
-  .kv-toolbar .kv-mode-trigger { min-block-size: 2.75rem; align-content: center; }
+  .kv-toolbar .kv-mode-trigger { min-block-size: 2.5rem; align-content: center; }
 }
 
-.kv-compact-switch {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.75rem;
-  padding-block: 0.625rem;
-  font-size: 0.875rem;
+@media (pointer: coarse), (max-width: 767px) {
+  /* Newer hosts already paint these smaller and mark them "control-face". */
+  .kv-settings [data-slot="select-trigger"]:not(.control-face),
+  .kv-settings .kv-test-button:not(.control-face) {
+    position: relative;
+    block-size: 2rem;
+    min-block-size: 0;
+  }
+
+  /* Text below 16px makes iOS zoom the page when a field gets focus. */
+  .kv-settings :is(input, select).kv-chip-add,
+  .kv-settings .kv-input { font-size: 1rem; }
+  .kv-settings .kv-input:not(.control-face) { block-size: 2rem; }
+
+  .kv-chips { gap: 0.5rem; }
+  .kv-settings .kv-chip,
+  .kv-settings .kv-chip-add { block-size: 1.875rem; }
+
+  .kv-disclosure::after,
+  .kv-chip button::after,
+  .kv-toolbar-choice button::after,
+  .kv-settings [data-slot="select-trigger"]:not(.control-face)::after,
+  .kv-settings .kv-test-button:not(.control-face)::after {
+    content: "";
+    position: absolute;
+    inset: -0.5rem 0;
+  }
+
+  .kv-disclosure::after { inset: -0.625rem -0.5rem; }
+  .kv-chip button::after { inset: -0.5rem -0.25rem -0.5rem -0.5rem; }
 }
 
-.kv-compact-switch label {
-  cursor: pointer;
-}
-
-.kv-compact-switch .kv-help {
-  margin-block-start: 0.25rem;
-}
-
-.kv-mode-fields,
 .kv-tool-list,
 .kv-tool-list dd,
 .kv-mode-fields .kv-settings-select {
@@ -825,8 +953,22 @@
   overflow-wrap: anywhere;
 }
 
-/* The host switch has an expanded touch target outside its visible track. */
-.kv-settings > .kv-compact-switch,
-.kv-settings > .kv-advanced {
-  padding-inline: 0.75rem;
+/* The host stacks every row on a phone. A switch fits beside its label, and
+ * other controls need no reserved 44px strip around them. */
+@media (max-width: 767px) {
+  .kv-settings [data-settings-row="true"] {
+    gap: 0.5rem;
+    padding-block: 0.625rem;
+  }
+  .kv-settings [data-settings-row="true"]:has(> [data-settings-touch-target="true"]) {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .kv-settings [data-settings-row="true"] > [data-settings-touch-target="true"] {
+    inline-size: auto;
+  }
+  .kv-settings [data-settings-row="true"] > :last-child:not([data-settings-touch-target="true"], :first-child) {
+    min-block-size: 0;
+  }
 }

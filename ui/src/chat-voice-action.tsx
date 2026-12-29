@@ -9,6 +9,7 @@ import {
 } from "./host";
 import type { VoiceSettings } from "./settings";
 import { stockConversationVoice } from "./stock-conversation";
+import { useIsCoarsePointer } from "./use-dictation";
 
 type Props = {
   composer: PluginComposerSlotProps["composer"];
@@ -20,6 +21,7 @@ type Props = {
   settings: VoiceSettings;
   mode: "cloud" | "agent";
   onRunningChange?: (active: boolean) => void;
+  surface: PluginComposerSlotProps["surface"];
 };
 
 function renderVoice(props: Props, actions: NativeVoiceActions) {
@@ -33,6 +35,11 @@ function renderVoice(props: Props, actions: NativeVoiceActions) {
       spokenReplies={props.settings.spokenReplies}
       followTasks={props.followTasks}
       mode={props.mode}
+      surface={props.surface}
+      holdToTalk={
+        !props.touch && (props.mode === "cloud" ? props.settings.cloudMode : props.settings.agentMode) === "hold"
+      }
+      sendWhenFinished={props.mode === "cloud" && props.settings.cloudAutoSend}
       showActiveLabel
       onRunningChange={props.onRunningChange}
       draft={props.mode === "cloud" ? props.composer : undefined}
@@ -93,6 +100,7 @@ export function ChatVoiceAction({
   blocked: boolean;
 }) {
   const { taskId, activeSessionId, surface, presentation, disabled } = composer;
+  const coarse = useIsCoarsePointer();
   const pluginHost = host();
   const invoke = pluginHost.api.invokeAction;
   if (!invoke || !taskId || !activeSessionId) return null;
@@ -100,11 +108,12 @@ export function ChatVoiceAction({
     surface === "task-chat" && (mode === "cloud" ? settings.cloudFollowsTasks : settings.agentFollowsTasks);
   const props: Props = {
     composer: composer.composer,
+    surface,
     followTasks,
     taskId,
     sessionId: activeSessionId,
     disabled: disabled || blocked,
-    touch: presentation === "mobile",
+    touch: coarse || presentation === "mobile",
     settings,
     mode,
     onRunningChange,

@@ -1,6 +1,8 @@
 import { createElement } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { resetActions } from "./active-action";
+import { pressShortcut, resetShortcuts } from "./shortcuts";
 import { installFakeHost } from "./test-host";
 import { CoordinatorVoiceAction } from "./coordinator-action";
 import type { PluginConversationVoiceActivity } from "./host";
@@ -11,23 +13,47 @@ type ConnectionCallbacks = {
   onError(error: string): void;
   getActivity?(signal: AbortSignal): unknown;
   interrupt?(signal: AbortSignal): Promise<unknown>;
+  onFinished?(result: { unsent: boolean; byCommand: boolean }): void;
 };
 
-const { start, setMuted, enableMicrophone } = vi.hoisted(() => ({
+const { move, start, setMuted, enableMicrophone, finish, setPaused, resume } = vi.hoisted(() => ({
+  move: { allowed: false, attach: vi.fn<(callbacks: ConnectionCallbacks) => void>() },
   start: vi.fn<(callbacks: ConnectionCallbacks) => string | undefined>(),
   setMuted: vi.fn<(muted: boolean) => void>(),
   enableMicrophone: vi.fn(),
+  finish: vi.fn<(callbacks: ConnectionCallbacks) => boolean | void>(),
+  setPaused: vi.fn<(paused: boolean) => void>(),
+  resume: vi.fn(),
 }));
 
 vi.mock("./coordinator-connection", () => ({
   CoordinatorVoiceConnection: class {
-    constructor(_audio: unknown, readonly callbacks: ConnectionCallbacks) {}
+    constructor(_audio: unknown, public callbacks: ConnectionCallbacks) {}
     start() { this.callbacks.onState(start(this.callbacks) ?? "listening"); }
+    detach() {
+      if (move.allowed) this.callbacks.onState("idle");
+      return move.allowed;
+    }
+    attach(_audio: unknown, callbacks: ConnectionCallbacks) {
+      this.callbacks = callbacks;
+      move.attach(callbacks);
+      callbacks.onState("listening");
+    }
+    release() { return false; }
     stop() { this.callbacks.onState("idle"); }
     setMuted(muted: boolean) { setMuted(muted); }
     enableMicrophone() { enableMicrophone(); }
+    setPaused(paused: boolean) { setPaused(paused); }
+    resume() { resume(); }
+    // Tests that need the time in between return true and end it themselves.
+    finish() { if (!finish(this.callbacks)) this.callbacks.onState("idle"); }
   },
 }));
+
+afterEach(() => {
+  resetShortcuts();
+  resetActions();
+});
 
 it("renders a plugin-owned voice panel with captions until the conversation ends", () => {
   const host = installFakeHost();
@@ -69,10 +95,10 @@ it("keeps the caption footprint and only animates newly appended caption text af
   try {
     fireEvent.click(screen.getByRole("button", { name: "Talk to agent" }));
     const callbacks = start.mock.lastCall?.[0];
-    const panel = screen.getByRole("region", { name: "Voice conversation" });
-    act(() => callbacks?.onState("requesting"));
-    expect(panel.getAttribute("data-established")).toBe("false");
+    act(() => callbacks?.onState("signaling"));
+    expect(screen.queryByRole("region", { name: "Voice conversation" })).toBeNull();
     act(() => callbacks?.onState("speaking"));
+    const panel = screen.getByRole("region", { name: "Voice conversation" });
     expect(panel.getAttribute("data-established")).toBe("true");
     const captionSlot = panel.querySelector(".kv-voice-caption-slot");
     expect(captionSlot).toBeTruthy();
@@ -348,7 +374,8 @@ it("keeps live draft handoff in the toolbar and shows prompts that need attentio
     fireEvent.click(screen.getByTestId("voice-plugin-cloud-live"));
     const first = start.mock.lastCall?.[0];
     act(() => first?.onState("signaling"));
-    expect(screen.getByTestId("voice-plugin-panel")).toBeTruthy();
+    expect(screen.queryByTestId("voice-plugin-panel")).toBeNull();
+    expect(screen.getByTestId("voice-plugin-cloud-live").textContent).toBe("Starting…");
     act(() => first?.onState("listening"));
 
     start.mockReturnValueOnce("checking-access");
@@ -376,6 +403,157 @@ it("keeps live draft handoff in the toolbar and shows prompts that need attentio
     expect(screen.getByRole("alert").textContent).toBe("Could not reconnect");
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+function renderMode(mode: "cloud" | "agent", props: object = {}) {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => (run(0), 1));
+  const submit = vi.fn(async () => ({ status: "submitted" as const }));
+  const view = render(createElement(CoordinatorVoiceAction, {
+    coordinator: { ask: vi.fn() }, scope: { taskId: "task", sessionId: "session" },
+    disabled: false, touch: false, voice: "marin", showActiveLabel: true, mode, holdToTalk: true,
+    draft: mode === "cloud" ? {
+      insertText: () => ({ status: "inserted" as const }),
+      focus: () => ({ status: "focused" as const }),
+      submit,
+    } : undefined,
+    ...props,
+  }));
+  return { submit, done: () => { view.unmount(); vi.unstubAllGlobals(); } };
+}
+
+const shortcut = () => new KeyboardEvent("keydown", { code: "KeyD", key: "d", metaKey: true, shiftKey: true });
+
+it("talks while the shortcut is held and finishes on release", () => {
+  finish.mockClear();
+  start.mockClear();
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
+  const { submit, done } = renderMode("cloud");
+  try {
+    act(() => { expect(pressShortcut("cloud", shortcut())).toBe(true); });
+    expect(start).toHaveBeenCalledOnce();
+    now.mockReturnValue(2000);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keyup", { code: "MetaLeft", shiftKey: true })); });
+    expect(finish).toHaveBeenCalledOnce();
+    act(() => start.mock.lastCall?.[0].onFinished?.({ unsent: true, byCommand: false }));
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    done();
+    now.mockRestore();
+  }
+});
+
+it("sends on release only when asked to and only when there is something to send", async () => {
+  const { submit, done } = renderMode("cloud", { sendWhenFinished: true });
+  try {
+    act(() => { pressShortcut("cloud", shortcut()); });
+    const callbacks = start.mock.lastCall?.[0];
+    await act(async () => callbacks?.onFinished?.({ unsent: false, byCommand: false }));
+    await act(async () => callbacks?.onFinished?.({ unsent: true, byCommand: true }));
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => callbacks?.onFinished?.({ unsent: true, byCommand: false }));
+    expect(submit).toHaveBeenCalledOnce();
+  } finally {
+    done();
+  }
+});
+
+it("discards an accidental tap of a hold shortcut", () => {
+  finish.mockClear();
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
+  const { done } = renderMode("cloud");
+  try {
+    act(() => { pressShortcut("cloud", shortcut()); });
+    now.mockReturnValue(80);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyD", metaKey: true, shiftKey: true })); });
+    expect(finish).not.toHaveBeenCalled();
+    expect(screen.getByTestId("voice-plugin-cloud-live").getAttribute("data-state")).toBe("idle");
+  } finally {
+    done();
+    now.mockRestore();
+  }
+});
+
+it("keeps a held conversation connected between presses", () => {
+  setPaused.mockClear();
+  start.mockClear();
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
+  const { done } = renderMode("agent");
+  try {
+    act(() => { pressShortcut("agent", shortcut()); });
+    now.mockReturnValue(2000);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyD" })); });
+    expect(setPaused).toHaveBeenLastCalledWith(true);
+    expect(screen.getByRole("status").textContent).toBe("Hold the shortcut to talk");
+    act(() => { pressShortcut("agent", shortcut()); });
+    expect(setPaused).toHaveBeenLastCalledWith(false);
+    expect(start).toHaveBeenCalledOnce();
+  } finally {
+    done();
+    now.mockRestore();
+  }
+});
+
+it("shows that it is finishing, and stops at once on a second click", () => {
+  finish.mockImplementationOnce((callbacks) => { callbacks.onState("finishing"); return true; });
+  const { done } = renderMode("cloud", { holdToTalk: false });
+  try {
+    const button = screen.getByTestId("voice-plugin-cloud-live");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(button.textContent).toBe("Finishing…");
+    fireEvent.click(button);
+    expect(button.getAttribute("data-state")).toBe("idle");
+  } finally {
+    done();
+  }
+});
+
+it("carries a held conversation to the next task and ends the press there", async () => {
+  const host = installFakeHost();
+  host.ui.Button = "button";
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("RTCPeerConnection", class {});
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  let tasks = { activeTaskId: "a", activeSessionId: "1" };
+  const listeners = new Set<() => void>();
+  host.store = {
+    getState: () => ({ tasks }),
+    subscribe(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+  };
+  const launcher = (taskId: string, sessionId: string) => createElement(CoordinatorVoiceAction, {
+    key: taskId, scope: { taskId, sessionId }, coordinator: { ask: vi.fn() }, mode: "agent",
+    followTasks: true, holdToTalk: true, disabled: false, touch: false, voice: "marin",
+  });
+  const view = render(launcher("a", "1"));
+  move.allowed = true;
+  start.mockClear();
+  setPaused.mockClear();
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  try {
+    act(() => { pressShortcut("agent", new KeyboardEvent("keydown", { code: "KeyL", ctrlKey: true })); });
+    await act(async () => {
+      tasks = { activeTaskId: "b", activeSessionId: "2" };
+      [...listeners].forEach(cb => cb());
+      view.rerender(launcher("b", "2"));
+    });
+    expect(move.attach).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("voice-plugin-chat-voice").getAttribute("data-state")).toBe("listening");
+    now.mockReturnValue(3000);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyL", ctrlKey: true })); });
+    expect(setPaused).toHaveBeenLastCalledWith(true);
+    expect(screen.getByRole("status").textContent).toMatch(/hold/i);
+  } finally {
+    move.allowed = false;
+    now.mockRestore();
     view.unmount();
     vi.unstubAllGlobals();
   }

@@ -18,7 +18,7 @@ import {
   teardownCapture,
   type CaptureHandle,
 } from "./engines/recorder";
-import { transcribeViaServer } from "./engines/server-relay";
+import { transcribeViaServer, type TranscriptionHints } from "./engines/server-relay";
 import { WhisperWebClient } from "./engines/whisper-web";
 import {
   mapMicError,
@@ -53,6 +53,7 @@ export type DictationOptions = {
     engine: ResolvedEngine | null;
     language: string;
     whisperWebModel: WhisperWebModelSize;
+    hints?: TranscriptionHints;
   };
   onTranscript(text: string): void;
   onCapture?(stream: MediaStream): void;
@@ -64,6 +65,9 @@ export type DictationOptions = {
     onProgress: (progress: number) => void,
   ): WhisperWebClient;
 };
+
+/** Where a stretch of speech belongs. Speech keeps its place when the run moves on. */
+type Destination = { late?: (text: string) => void; waiting?: string[] };
 
 type Driver =
   | { kind: "webSpeech"; recognition: SpeechRecognitionInstance }
@@ -95,12 +99,55 @@ export class DictationController {
   private whisperModel: WhisperWebModelSize | null = null;
   private disposed = false;
   private listening = false;
-  private stopWatching?: () => boolean;
+  private pauses?: ReturnType<typeof watchPauses>;
+  private destination: Destination = {};
+  private stopping = false;
+  /** Its composer is gone. Deliver what was said, then clean up. */
+  private left = false;
   private pending = Promise.resolve();
 
   // React StrictMode replays effect setup after cleanup on the same instance.
-  attach() {
+  attach(options = this.options) {
     this.disposed = false;
+    this.options = options;
+    const waiting = this.destination.waiting?.splice(0) ?? [];
+    this.destination.waiting = undefined;
+    for (const text of waiting) this.deliver(text);
+  }
+
+  /**
+   * Lets go of the current composer without closing the microphone. Speech so
+   * far goes to `late`; what follows waits for the composer that attaches next.
+   */
+  park(late: (text: string) => void): boolean {
+    const { driver } = this;
+    if (this.disposed || this.snapshot.state !== "recording" || !this.listening || !driver) return false;
+    const next: Destination = { waiting: [] };
+    this.destination.late = late;
+    if (driver.kind === "capture") {
+      const previous = driver.handle;
+      try {
+        driver.handle = recordClip(previous.stream, previous.mime, previous.ext);
+      } catch {
+        return false;
+      }
+      const speech = this.pauses?.cut() ?? true;
+      void this.queueClip(previous, driver.engine, speech, false);
+    } else {
+      // Ending recognition is what makes the browser finish the last phrase.
+      this.destination = next;
+      driver.recognition.stop();
+    }
+    this.destination = next;
+    return true;
+  }
+
+  /** The composer is gone, but the last words are still being transcribed. */
+  leave(late: (text: string) => void): boolean {
+    if (this.disposed || (this.snapshot.state !== "processing" && !this.stopping)) return false;
+    this.destination.late = late;
+    this.left = true;
+    return true;
   }
 
   constructor(private options: DictationOptions) {}
@@ -137,10 +184,12 @@ export class DictationController {
     this.listening = false;
     const driver = this.driver;
     if (!driver) {
-      if (this.snapshot.state === "recording") this.cancel();
+      // Also covers letting go while the microphone is still opening.
+      if (this.snapshot.state === "recording" || this.snapshot.state === "requesting") this.cancel();
       return;
     }
     if (driver.kind === "webSpeech") {
+      this.stopping = true;
       driver.recognition.stop();
       return;
     }
@@ -180,7 +229,9 @@ export class DictationController {
 
   private patch(next: Partial<DictationSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...next };
+    if (next.state === "idle") this.stopping = false;
     for (const listener of [...this.listeners]) listener();
+    if (this.left && this.snapshot.state === "idle") this.dispose();
   }
 
   private fail(error: VoiceError): void {
@@ -188,9 +239,12 @@ export class DictationController {
     this.options.onError?.(error);
   }
 
-  private deliver(text: string): void {
+  private deliver(text: string, { late, waiting } = this.destination): void {
     const trimmed = text.trim();
-    if (trimmed) this.options.onTranscript(trimmed);
+    if (!trimmed) return;
+    if (late) late(trimmed);
+    else if (waiting) waiting.push(trimmed);
+    else this.options.onTranscript(trimmed);
   }
 
   /**
@@ -202,8 +256,9 @@ export class DictationController {
     const driver = this.driver;
     this.driver = null;
     this.listening = false;
-    this.stopWatching?.();
-    this.stopWatching = undefined;
+    this.pauses?.stop();
+    this.pauses = undefined;
+    this.destination = {};
     this.run?.abort();
     this.run = null;
     if (!driver) return;
@@ -232,10 +287,11 @@ export class DictationController {
     recognition.lang = lang;
     const signal = this.run!.signal;
     const streaming = this.listening;
+    const { destination } = this;
     recognition.onresult = (event) => {
       if (signal.aborted) return;
       collectFinalTranscripts(event, transcripts);
-      if (streaming) for (const phrase of transcripts.splice(0)) this.deliver(phrase);
+      if (streaming) for (const phrase of transcripts.splice(0)) this.deliver(phrase, destination);
     };
     recognition.onerror = (event) => {
       if (signal.aborted || (this.listening && event.error === "no-speech")) return;
@@ -258,14 +314,16 @@ export class DictationController {
       if (signal.aborted) return;
       this.driver = null;
       if (this.listening) {
-        setTimeout(() => {
+        const restart = () => {
           if (!signal.aborted && this.listening) this.runWebSpeech(lang);
-        }, 250);
+        };
+        if (destination === this.destination) setTimeout(restart, 250);
+        else restart();
         return;
       }
       this.run = null;
       this.patch({ state: "idle" });
-      this.deliver(transcripts.join(" "));
+      this.deliver(transcripts.join(" "), destination);
     };
     try {
       recognition.start();
@@ -298,7 +356,7 @@ export class DictationController {
       this.driver = driver;
       this.options.onCapture?.(handle.stream);
       if (this.listening && typeof AudioContext !== "undefined") {
-        this.stopWatching = watchPauses(handle.stream, speech => {
+        this.pauses = watchPauses(handle.stream, speech => {
           if (this.driver !== driver) return;
           const previous = driver.handle;
           try {
@@ -334,8 +392,8 @@ export class DictationController {
     // late result must be judged against the signal of the run it came from.
     const signal = this.run?.signal ?? AbortSignal.abort();
     this.patch({ state: "processing" });
-    const speech = this.stopWatching?.() ?? true;
-    this.stopWatching = undefined;
+    const speech = this.pauses?.stop() ?? true;
+    this.pauses = undefined;
     await this.queueClip(driver.handle, driver.engine, speech, true);
     if (!signal.aborted) {
       this.run = null;
@@ -348,16 +406,17 @@ export class DictationController {
     const elapsed = Math.round(performance.now() - (handle.startedAt ?? performance.now()));
     // The active composer may change while this clip waits for transcription.
     const costs = this.options.readCosts?.();
+    const { destination } = this;
     const recording = stopCapture(handle, release);
     // Keep commands behind earlier drafts even if the network is slow.
     this.pending = this.pending.then(async () => {
       const blob = await recording;
       if (!speech || !blob || signal.aborted) return;
       const text = engine === "whisperServer"
-        ? await transcribeViaServer(blob, `recording.${handle.ext}`, signal, model => costs?.clip(model, elapsed))
+        ? await transcribeViaServer(blob, `recording.${handle.ext}`, signal, model => costs?.clip(model, elapsed), this.options.readConfig().hints)
         : await this.transcribeLocally(blob, signal);
       if (engine === "whisperWeb") costs?.clip("local-whisper", elapsed);
-      if (!signal.aborted) this.deliver(text);
+      if (!signal.aborted) this.deliver(text, destination);
     }).catch(error => {
       if (signal.aborted) return;
       this.abortRun();
