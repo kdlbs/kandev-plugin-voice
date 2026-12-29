@@ -78,6 +78,7 @@ export function CoordinatorVoiceAction({
   const [caption, setCaption] = useState<Caption>({ text: "", newTextAt: 0 });
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
+  const [resumingDraft, setResumingDraft] = useState(false);
   const watch = useRef<ReturnType<typeof watchLiveTask>>(undefined);
   const [textOnly, setTextOnly] = useState(false);
   const mutedRef = useRef(false);
@@ -92,8 +93,11 @@ export function CoordinatorVoiceAction({
     return () => onRunningChange?.(false);
   }, [running, onRunningChange]);
   const established = ESTABLISHED.has(state);
+  const reconnecting = resumingDraft && running && !established && state !== "awaiting-microphone";
   const visibleCaption = (textOnly || state === "speaking" || state === "playback-blocked") ? caption : undefined;
-  const status = draft && state === "listening" && !muted ? t("liveDraftListening") : running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
+  const status = reconnecting ? t("modeCloudReconnecting")
+    : draft && state === "listening" && !muted ? t("liveDraftListening")
+    : running ? t((muted && MUTED_STATUS[state]) || STATUS[state]) : "";
   useLayoutEffect(() => {
     const slot = captionSlot.current;
     if (slot && visibleCaption) slot.scrollTop = textOnly ? 0 : slot.scrollHeight;
@@ -129,9 +133,10 @@ export function CoordinatorVoiceAction({
     };
   }, [stop]);
 
-  const start = (initiallyMuted: boolean) => {
+  const start = (initiallyMuted: boolean, source: "manual" | "handoff") => {
     if (!supported || disabled || !audio.current || activeVoiceSession()) return;
     cancelHandoff();
+    setResumingDraft(!!draft && source === "handoff");
     setTextOnly(!draft && !spokenReplies);
     setCaption({ text: "", newTextAt: 0 });
     setError("");
@@ -165,10 +170,12 @@ export function CoordinatorVoiceAction({
     }
     void connection.start();
   };
-  const toggle = () => active.current ? stop() : start(false);
+  const toggle = () => active.current ? stop() : start(false, "manual");
 
   useLayoutEffect(() => {
-    if (followTasks && supported && !disabled) return registerLiveTask({ ...scope, mode, start });
+    if (followTasks && supported && !disabled) {
+      return registerLiveTask({ ...scope, mode, start: muted => start(muted, "handoff") });
+    }
   });
 
   const { Action, Button, Popover, PopoverAnchor, PopoverContent } = host().ui as {
@@ -248,8 +255,9 @@ export function CoordinatorVoiceAction({
       maybeHost()?.toast.error(t("coordinatorVoicePlayRequired"));
     });
   };
-  // Keep the text editor unobstructed while the user reviews a live draft.
-  const panel = (error || (running && !(draft && established))) && (
+  // Keep the composer clear during live drafting and automatic reconnection.
+  // Permission actions and errors still need a panel.
+  const panel = (error || (running && !reconnecting && !(draft && established))) && (
     <section className="kv-voice-panel" role="region" aria-label={t("chatVoicePanel")} data-testid="voice-plugin-panel" data-established={established}>
       <header key="status" className="kv-voice-panel-status">
         <span key="icon" aria-hidden="true" className="kv-voice-panel-icon" data-state={state} data-muted={muted}>

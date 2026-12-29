@@ -606,7 +606,7 @@ function CloudRecordingCheck({ settings }: { settings: VoiceSettings }) {
   if (!window.isSecureContext) return null;
   if (available === true && detectVoiceCapabilities().audioCapture) {
     return (
-      <DictationCheck key={settings.language} engine="whisperServer" settings={settings} touch={touch} />
+      <DictationCheck key={settings.language} engine="whisperServer" settings={settings} touch={touch} compact />
     );
   }
   return (
@@ -625,16 +625,28 @@ function CloudSettings({ settings, save, form }: VoicePreferences & { form: Inst
     >
       {settings.cloudEnabled && (
         <>
-          <SelectField
-            id="voice-cloud-engine"
-            label={t("modeCloudEngine")}
-            selected={settings.cloudEngine}
-            options={[
-              { value: "live", label: t("modeCloudLive") },
-              { value: "recorded", label: t("modeCloudRecorded") },
-            ]}
-            onChange={(cloudEngine) => save({ cloudEngine })}
-          />
+          <div
+            className="kv-toolbar-choice kv-cloud-choice"
+            role="group"
+            aria-label={t("modeCloudEngine")}
+            aria-describedby="voice-cloud-mode-help"
+          >
+            {(["live", "recorded"] as const).map((cloudEngine) => (
+              <button
+                key={cloudEngine}
+                type="button"
+                aria-pressed={settings.cloudEngine === cloudEngine}
+                onClick={() => {
+                  if (settings.cloudEngine !== cloudEngine) save({ cloudEngine });
+                }}
+              >
+                {t(cloudEngine === "live" ? "modeCloudLive" : "modeCloudRecorded")}
+              </button>
+            ))}
+          </div>
+          <p id="voice-cloud-mode-help" className="kv-cloud-mode-help kv-help">
+            {t(settings.cloudEngine === "live" ? "modeCloudLiveHelp" : "modeCloudRecordedHelp")}
+          </p>
           {settings.cloudEngine === "live" ? (
             <ProviderTest
               key={form?.savedRevision}

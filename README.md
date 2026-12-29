@@ -31,7 +31,7 @@ This branch targets stock Kandev at commit `bb2b1dc45`. The plugin provides the 
 3. Speak an instruction. The plugin sends it to the agent while preserving your draft. The plugin uses a voice request ID to identify the answering turn. Current Kandev chat hides the ID from the displayed prompt.
 4. Use the microphone button to mute yourself. End the call to disconnect. On a host with turn interruption enabled, say **“Stop the agent’s current turn”** to stop its work and keep talking. On older hosts, use Kandev’s native agent stop control.
 
-For an editable prompt, enable **Cloud dictation**, choose **Live · GPT-Live-Transcribe**, and select **Test transcription**. Start Cloud dictation from the composer and speak. Complete words appear at your cursor. Review or edit the draft, then click Send or say **“Kandev, send”** as a separate phrase. Pauses never submit the draft. Stop ends transcription and keeps the draft.
+For an editable prompt, enable **Cloud dictation**, choose **Live**, and select **Test transcription**. Start Cloud dictation from the composer and speak. Complete words appear at your cursor as GPT-Live-Transcribe processes the audio. Review or edit the draft, then click Send or say **“Kandev, send”** as a separate phrase. Pauses never submit the draft. Stop ends transcription and keeps the draft. Choose **Recorded** to transcribe clips through the configured server.
 
 Turn off **Spoken replies** under **Talk to agent** to keep using the microphone and read agent replies in chat. Short conversational answers appear in the call panel. The setting applies to your next connection. Live instructions can still go directly to the agent. Use dictation for draft review before sending.
 
